@@ -1,56 +1,50 @@
 /**
  * @file    main.c
- * @brief   ESP32-S3 <-> FPGA serial bridge (bring-up firmware).
+ * @brief   ESP32-S3 <-> FPGA bridge over SPI (bring-up / test firmware).
  *
  * Text typed in the serial monitor (UART0, the board's "COM"/UART USB port)
- * is sent to the FPGA one line at a time over UART1. Anything the FPGA sends
- * back is printed to the serial monitor.
+ * is sent to the FPGA one line at a time over the SPI link. Anything the FPGA
+ * sends back is printed to the serial monitor. Works with
+ * sw/apps/test_mbwb_espspi.c on the MicroBlaze.
  *
- * UART1 wiring (ESP32-S3 DevKitC J1 header -> Nexys A7 Pmod JB):
+ * Commands (type them like a normal line):
+ *   /help            list commands
+ *   /status          show the FPGA header and link statistics
+ *   /bulk [bytes]    throughput test: send bytes (default 204800, one
+ *                    320x320 RGB565 image) and check the FPGA's CRC-32
+ *   /mbox <hex>      send a raw 32-bit mailbox word
+ *   /clk <kHz>       change the SPI clock (100..20000) for timing tests
  *
- *   GPIO4  UART1 CTS  (in)   <- JB3   ESP_RTS_N  (FPGA output)
- *   GPIO5  UART1 RTS  (out)  -> JB9   ESP_CTS_N  (FPGA input)
- *   GPIO6  UART1 RX   (in)   <- JB4   ESP_TXD    (FPGA output)
- *   GPIO7  UART1 TX   (out)  -> JB10  ESP_RXD    (FPGA input)
- *   GND                      -- JB5 or JB11
+ * The ESP32 is the SPI master; the link driver is in fpga_link.c. The FPGA
+ * drives ATTN (GPIO9) high when it has replies waiting; the ESP32 also polls
+ * every LINK_POLL_MS, so the link still works if ATTN is not wired.
  *
+ * Wiring (ESP32-S3 DevKitC -> Nexys A7 Pmod JB):
+ *   GPIO10 CS#  -> JB4      GPIO11 MOSI -> JB10     GPIO12 SCLK -> JB3
+ *   GPIO13 MISO <- JB9      GPIO9  ATTN <- JB2      GND -- JB5 or JB11
  * Do not connect Pmod VCC; the ESP32 is powered from its own USB cable.
  *
- * Line format must match the FPGA: 8N1 at LINK_BAUD.
+ * The earlier UART version of this firmware is in legacy_uart/main_uart.c.
  */
+#include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
+#include <inttypes.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
 #include "driver/uart.h"
-#include "driver/gpio.h"
 #include "esp_log.h"
+#include "esp_timer.h"
+
+#include "fpga_link.h"
 
 /* -------------------------------------------------------------------------- */
 /*  Configuration                                                             */
 /* -------------------------------------------------------------------------- */
-
-#define LINK_UART           UART_NUM_1
-#define LINK_BAUD           115200          /* must match TEST_ESP_LINK_BAUD  */
-#define LINK_PIN_CTS        4
-#define LINK_PIN_RTS        5
-#define LINK_PIN_RX         6
-#define LINK_PIN_TX         7
-
-/*
- * RTS/CTS flow control on the ESP32 side. Safe to leave on even while the FPGA
- * has flow control off: the FPGA then holds ESP_RTS_N low (always ready) and
- * ignores our RTS. Requires the GPIO4 (CTS) wire - if it is missing the pin
- * floats and transmission may stop. Set to 0 to run with TX/RX/GND only.
- */
-#define LINK_FLOW_CONTROL   1
-#define LINK_RTS_THRESH     100             /* bytes in 128-byte HW FIFO      */
-
-#define LINK_RX_BUF         4096
-#define LINK_TX_BUF         2048
 
 #define CON_UART            UART_NUM_0      /* serial monitor                 */
 #define CON_BAUD            115200
@@ -58,6 +52,15 @@
 
 #define LINE_LEN            256
 #define FPGA_LINE_IDLE_MS   50              /* flush a partial FPGA line      */
+#define LINK_POLL_MS        50              /* poll even without ATTN         */
+#define LINK_WRITE_TIMEOUT  2000            /* ms the FPGA may stay full      */
+
+/* Must match test_mbwb_espspi.c */
+#define FPGA_STATUS_READY   0x0001          /* user word: app in link mode    */
+#define FPGA_STATUS_BULK    0x0002          /* user word: bulk receive active */
+#define MBOX_BULK(n)        (0x01000000u | ((n) & 0x00FFFFFFu))
+#define BULK_DEFAULT        (320 * 320 * 2) /* one RGB565 image               */
+#define BULK_MAX            0x00FFFFFFu
 
 static const char *TAG = "bridge";
 
@@ -102,16 +105,327 @@ static void con_write_escaped(const char *s, size_t n)
     }
 }
 
+/* Print a message line above the prompt (takes the console lock). */
+static void con_message(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void con_message(const char *fmt, ...)
+{
+    char buf[200];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+
+    xSemaphoreTake(con_lock, portMAX_DELAY);
+    con_puts("\r\x1b[K");                       /* erase the prompt line */
+    con_puts(buf);
+    con_puts("\r\n");
+    con_prompt();                               /* redraw what was typed */
+    xSemaphoreGive(con_lock);
+}
+
+/* "A5 12 10 00 00 00 00 01" - the last header that failed the sync check. */
+static const char *bad_header_text(void)
+{
+    static char text[32];
+    uint8_t raw[8];
+    fpga_link_last_bad_header(raw);
+    snprintf(text, sizeof text, "%02X %02X %02X %02X %02X %02X %02X %02X",
+             raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7]);
+    return text;
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Bulk test state (shared between the console and link tasks)               */
+/* -------------------------------------------------------------------------- */
+
+static volatile bool     bulk_pending;      /* waiting for the FPGA's reply  */
+static volatile uint32_t bulk_len;
+static volatile uint32_t bulk_crc;
+
+/* Check a "BULK <n> bytes crc32=<hex>" reply from the FPGA. */
+static void check_bulk_reply(const char *line, size_t len)
+{
+    char tmp[LINE_LEN + 1];
+    unsigned long n = 0, crc = 0;
+
+    if (!bulk_pending || len < 5 || strncmp(line, "BULK ", 5) != 0) {
+        return;
+    }
+    memcpy(tmp, line, len);
+    tmp[len] = '\0';
+    if (sscanf(tmp, "BULK %lu bytes crc32=%lx", &n, &crc) != 2) {
+        return;
+    }
+
+    bulk_pending = false;
+    if (n == bulk_len && crc == bulk_crc) {
+        con_message("[bulk] PASS: FPGA received %lu bytes, CRC-32 0x%08lx matches", n, crc);
+    } else {
+        con_message("[bulk] FAIL: FPGA got %lu bytes crc32=0x%08lx, sent %" PRIu32
+                    " bytes crc32=0x%08" PRIx32, n, crc, bulk_len, bulk_crc);
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+/*  FPGA -> serial monitor                                                    */
+/* -------------------------------------------------------------------------- */
+
+static SemaphoreHandle_t attn_sem;
+
+static void IRAM_ATTR on_attn(void *arg)
+{
+    (void)arg;
+    BaseType_t woken = pdFALSE;
+    xSemaphoreGiveFromISR(attn_sem, &woken);
+    portYIELD_FROM_ISR(woken);
+}
+
+static void fpga_print_line(const char *line, size_t len)
+{
+    xSemaphoreTake(con_lock, portMAX_DELAY);
+    con_puts("\r\x1b[K");
+    con_puts("[FPGA -> ESP32] ");
+    con_write_escaped(line, len);
+    con_puts("\r\n");
+    con_prompt();
+    xSemaphoreGive(con_lock);
+
+    check_bulk_reply(line, len);
+}
+
+/* Wait for the MicroBlaze app to report READY, reporting link problems. */
+static void wait_for_fpga(void)
+{
+    int64_t last_msg = 0;
+    bool    talked   = false;
+
+    for (;;) {
+        fpga_hdr_t h;
+        esp_err_t err = fpga_link_poll(&h);
+        int64_t now = esp_timer_get_time();
+
+        if (err == ESP_OK && (h.user & FPGA_STATUS_READY)) {
+            con_message("[link] FPGA ready (protocol v%u, RX free %u bytes)",
+                        h.flags >> 4, h.rx_free);
+            return;
+        }
+
+        if (now - last_msg >= 3000000) {
+            last_msg = now;
+            if (err == ESP_ERR_INVALID_RESPONSE) {
+                con_message("[link] bad header from FPGA: %s (expected A5 ..) - check MISO "
+                            "wiring, GND, and that the SPI bitstream is loaded", bad_header_text());
+            } else if (err != ESP_OK) {
+                con_message("[link] SPI error: %s", esp_err_to_name(err));
+            } else if (!talked) {
+                con_message("[link] FPGA found, waiting for test_mbwb_espspi to start...");
+                talked = true;
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+}
+
+static void link_rx_task(void *arg)
+{
+    (void)arg;
+    static char    line[LINE_LEN];
+    static uint8_t buf[512];
+    size_t  len = 0;
+    int64_t last_data = 0;
+
+    wait_for_fpga();
+
+    for (;;) {
+        /* Sleep until ATTN rises or the poll interval passes. */
+        xSemaphoreTake(attn_sem, pdMS_TO_TICKS(LINK_POLL_MS));
+
+        fpga_hdr_t h;
+        if (fpga_link_poll(&h) != ESP_OK) {
+            continue;       /* a bad header is counted in the statistics */
+        }
+
+        /* Drain everything the FPGA has queued. */
+        while (h.tx_avail > 0 || fpga_link_attn()) {
+            size_t got = 0;
+            if (fpga_link_read(buf, sizeof buf, &got) != ESP_OK || got == 0) {
+                break;
+            }
+            last_data = esp_timer_get_time();
+
+            for (size_t i = 0; i < got; i++) {
+                char c = (char)buf[i];
+                if (c == '\n') {
+                    fpga_print_line(line, len);
+                    len = 0;
+                } else if (c == '\r') {
+                    /* dropped; '\n' ends the line */
+                } else {
+                    line[len++] = c;
+                    if (len == sizeof line) {
+                        fpga_print_line(line, len);
+                        len = 0;
+                    }
+                }
+            }
+            h = fpga_link_last_hdr();
+        }
+
+        /* Print a partial line once the FPGA has gone quiet. */
+        if (len > 0 && (esp_timer_get_time() - last_data) >= FPGA_LINE_IDLE_MS * 1000) {
+            fpga_print_line(line, len);
+            len = 0;
+        }
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Commands                                                                  */
+/* -------------------------------------------------------------------------- */
+
+static void cmd_status(void)
+{
+    fpga_hdr_t h = {0};
+    esp_err_t err = fpga_link_poll(&h);
+    fpga_link_stats_t s = fpga_link_stats();
+
+    if (err != ESP_OK) {
+        con_message("[status] poll failed: %s, header bytes %s",
+                    esp_err_to_name(err), bad_header_text());
+    } else {
+        con_message("[status] sync 0x%02X, protocol v%u, flags%s%s%s%s, RX free %u, "
+                    "TX avail %u, user 0x%04X",
+                    h.sync, h.flags >> 4,
+                    (h.flags & FPGA_FLAG_TX_PENDING) ? " TX_PENDING" : "",
+                    (h.flags & FPGA_FLAG_RX_EMPTY)   ? " RX_EMPTY"   : "",
+                    (h.flags & FPGA_FLAG_OVERRUN)    ? " OVERRUN"    : "",
+                    (h.flags & FPGA_FLAG_ATTN)       ? " ATTN"       : "",
+                    h.rx_free, h.tx_avail, h.user);
+    }
+    con_message("[status] %" PRIu32 " transactions, %" PRIu32 " bytes written, %" PRIu32
+                " read, %" PRIu32 " bad headers, %" PRIu32 " full-FIFO polls, ATTN pin %d, "
+                "SCLK %d kHz",
+                s.transactions, s.bytes_written, s.bytes_read, s.bad_sync,
+                s.write_stalls, fpga_link_attn() ? 1 : 0, fpga_link_get_clock() / 1000);
+    if (s.bad_sync != 0) {
+        con_message("[status] last bad header: %s", bad_header_text());
+    }
+}
+
+static void cmd_bulk(uint32_t n)
+{
+    static uint8_t block[FPGA_LINK_MAX_PAYLOAD];
+    uint32_t x = 0x12345678u;
+    uint32_t crc = 0;
+
+    if (n == 0 || n > BULK_MAX) {
+        con_message("[bulk] size must be 1..%lu bytes", (unsigned long)BULK_MAX);
+        return;
+    }
+
+    /* Pseudo-random block, sent repeatedly; work out the CRC before timing. */
+    for (size_t i = 0; i < sizeof block; i++) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        block[i] = (uint8_t)x;
+    }
+    for (uint32_t done = 0; done < n; done += sizeof block) {
+        uint32_t chunk = (n - done < sizeof block) ? (n - done) : sizeof block;
+        crc = fpga_crc32(crc, block, chunk);
+    }
+
+    bulk_len     = n;
+    bulk_crc     = crc;
+    bulk_pending = true;
+
+    if (fpga_link_mailbox(MBOX_BULK(n)) != ESP_OK ||
+        fpga_link_wait_user(FPGA_STATUS_BULK, FPGA_STATUS_BULK, 1, 2000) != ESP_OK) {
+        bulk_pending = false;
+        con_message("[bulk] FPGA did not start bulk mode - is test_mbwb_espspi in link mode?");
+        return;
+    }
+
+    con_message("[bulk] sending %" PRIu32 " bytes...", n);
+
+    int64_t t0 = esp_timer_get_time();
+    esp_err_t err = ESP_OK;
+    for (uint32_t done = 0; done < n && err == ESP_OK; done += sizeof block) {
+        uint32_t chunk = (n - done < sizeof block) ? (n - done) : sizeof block;
+        err = fpga_link_write(block, chunk, LINK_WRITE_TIMEOUT);
+    }
+    int64_t us = esp_timer_get_time() - t0;
+
+    if (err != ESP_OK) {
+        bulk_pending = false;
+        con_message("[bulk] write failed: %s", esp_err_to_name(err));
+        return;
+    }
+
+    if (us <= 0) {
+        us = 1;
+    }
+    con_message("[bulk] sent in %lld.%03lld ms = %lld kB/s (crc32=0x%08" PRIx32
+                "), waiting for the FPGA's CRC...",
+                us / 1000, us % 1000, ((int64_t)n * 1000) / us, crc);
+}
+
+static void handle_command(const char *line)
+{
+    if (strcmp(line, "/help") == 0) {
+        con_message("commands: /status, /bulk [bytes] (default %d), /mbox <hex>, /clk <kHz>",
+                    BULK_DEFAULT);
+    } else if (strncmp(line, "/clk ", 5) == 0) {
+        int khz = (int)strtol(line + 5, NULL, 0);
+        if (khz < 100 || khz > 20000) {
+            con_message("[clk] use 100..20000 kHz");
+        } else {
+            esp_err_t err = fpga_link_set_clock(khz * 1000);
+            con_message("[clk] SCLK now %d kHz%s", fpga_link_get_clock() / 1000,
+                        (err == ESP_OK) ? "" : " (error)");
+        }
+    } else if (strcmp(line, "/status") == 0) {
+        cmd_status();
+    } else if (strncmp(line, "/bulk", 5) == 0 && (line[5] == '\0' || line[5] == ' ')) {
+        uint32_t n = (line[5] == ' ') ? (uint32_t)strtoul(line + 6, NULL, 0) : BULK_DEFAULT;
+        cmd_bulk(n);
+    } else if (strncmp(line, "/mbox ", 6) == 0) {
+        uint32_t w = (uint32_t)strtoul(line + 6, NULL, 16);
+        esp_err_t err = fpga_link_mailbox(w);
+        con_message("[mbox] 0x%08" PRIx32 " %s", w, (err == ESP_OK) ? "sent" : esp_err_to_name(err));
+    } else {
+        con_message("unknown command - try /help");
+    }
+}
+
 /* -------------------------------------------------------------------------- */
 /*  Serial monitor -> FPGA                                                    */
 /* -------------------------------------------------------------------------- */
+
+static void send_line(const char *text, size_t len)
+{
+    static uint32_t sent = 0;
+    char out[LINE_LEN];
+
+    memcpy(out, text, len);
+    out[len]     = '\r';
+    out[len + 1] = '\n';
+
+    esp_err_t err = fpga_link_write(out, len + 2, LINK_WRITE_TIMEOUT);
+    if (err == ESP_OK) {
+        sent++;
+        con_message("[ESP32 -> FPGA] #%" PRIu32 " sent (%u bytes)", sent, (unsigned)(len + 2));
+    } else {
+        con_message("[ESP32 -> FPGA] send failed: %s, header bytes %s", esp_err_to_name(err),
+                    (err == ESP_ERR_INVALID_RESPONSE) ? bad_header_text() : "-");
+    }
+}
 
 static void console_task(void *arg)
 {
     (void)arg;
     uint8_t buf[64];
     bool    last_cr = false;
-    uint32_t sent = 0;
 
     for (;;) {
         /* uart_read_bytes() waits until it has *all* the requested bytes, so
@@ -125,7 +439,6 @@ static void console_task(void *arg)
             n += more;
         }
 
-        xSemaphoreTake(con_lock, portMAX_DELAY);
         for (int i = 0; i < n; i++) {
             char c = (char)buf[i];
 
@@ -135,19 +448,29 @@ static void console_task(void *arg)
             }
             last_cr = (c == '\r');
 
+            xSemaphoreTake(con_lock, portMAX_DELAY);
             if (c == '\r' || c == '\n') {
+                char   line[LINE_LEN];
+                size_t len = edit_len;
+
+                memcpy(line, edit_line, len);
+                line[len] = '\0';
+                edit_len = 0;
                 con_puts("\r\n");
-                if (edit_len > 0) {
-                    uart_write_bytes(LINK_UART, edit_line, edit_len);
-                    uart_write_bytes(LINK_UART, "\r\n", 2);
-                    sent++;
-                    char msg[48];
-                    snprintf(msg, sizeof msg, "[ESP32 -> FPGA] #%lu sent (%u bytes)\r\n",
-                             (unsigned long)sent, (unsigned)edit_len + 2);
-                    con_puts(msg);
-                    edit_len = 0;
+                if (len == 0) {
+                    con_prompt();
                 }
-                con_prompt();
+                xSemaphoreGive(con_lock);
+
+                /* Talk to the FPGA without holding the console lock. */
+                if (len > 0) {
+                    if (line[0] == '/') {
+                        handle_command(line);
+                    } else {
+                        send_line(line, len);
+                    }
+                }
+                continue;
             } else if (c == '\b' || c == 0x7F) {  /* backspace / delete */
                 if (edit_len > 0) {
                     edit_len--;
@@ -160,60 +483,7 @@ static void console_task(void *arg)
                 }
             }
             /* other control characters are ignored */
-        }
-        xSemaphoreGive(con_lock);
-    }
-}
-
-/* -------------------------------------------------------------------------- */
-/*  FPGA -> serial monitor                                                    */
-/* -------------------------------------------------------------------------- */
-
-static void fpga_print_line(const char *line, size_t len)
-{
-    xSemaphoreTake(con_lock, portMAX_DELAY);
-    con_puts("\r\x1b[K");                       /* erase the prompt line */
-    con_puts("[FPGA -> ESP32] ");
-    con_write_escaped(line, len);
-    con_puts("\r\n");
-    con_prompt();                               /* redraw what was typed */
-    xSemaphoreGive(con_lock);
-}
-
-static void link_rx_task(void *arg)
-{
-    (void)arg;
-    static char line[LINE_LEN];
-    size_t  len = 0;
-    uint8_t buf[128];
-
-    for (;;) {
-        int n = uart_read_bytes(LINK_UART, buf, sizeof buf,
-                                pdMS_TO_TICKS(FPGA_LINE_IDLE_MS));
-
-        if (n <= 0) {
-            /* Line went idle with a partial line pending: print it. */
-            if (len > 0) {
-                fpga_print_line(line, len);
-                len = 0;
-            }
-            continue;
-        }
-
-        for (int i = 0; i < n; i++) {
-            char c = (char)buf[i];
-            if (c == '\n') {
-                fpga_print_line(line, len);
-                len = 0;
-            } else if (c == '\r') {
-                /* dropped; '\n' ends the line */
-            } else {
-                line[len++] = c;
-                if (len == sizeof line) {
-                    fpga_print_line(line, len);
-                    len = 0;
-                }
-            }
+            xSemaphoreGive(con_lock);
         }
     }
 }
@@ -221,36 +491,6 @@ static void link_rx_task(void *arg)
 /* -------------------------------------------------------------------------- */
 /*  Setup                                                                     */
 /* -------------------------------------------------------------------------- */
-
-static void link_uart_init(void)
-{
-    const uart_config_t cfg = {
-        .baud_rate           = LINK_BAUD,
-        .data_bits           = UART_DATA_8_BITS,
-        .parity              = UART_PARITY_DISABLE,
-        .stop_bits           = UART_STOP_BITS_1,
-#if LINK_FLOW_CONTROL
-        .flow_ctrl           = UART_HW_FLOWCTRL_CTS_RTS,
-#else
-        .flow_ctrl           = UART_HW_FLOWCTRL_DISABLE,
-#endif
-        .rx_flow_ctrl_thresh = LINK_RTS_THRESH,
-        .source_clk          = UART_SCLK_DEFAULT,
-    };
-
-    ESP_ERROR_CHECK(uart_driver_install(LINK_UART, LINK_RX_BUF, LINK_TX_BUF,
-                                        0, NULL, 0));
-    ESP_ERROR_CHECK(uart_param_config(LINK_UART, &cfg));
-#if LINK_FLOW_CONTROL
-    ESP_ERROR_CHECK(uart_set_pin(LINK_UART, LINK_PIN_TX, LINK_PIN_RX,
-                                 LINK_PIN_RTS, LINK_PIN_CTS));
-#else
-    ESP_ERROR_CHECK(uart_set_pin(LINK_UART, LINK_PIN_TX, LINK_PIN_RX,
-                                 UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
-#endif
-    /* Keep RX high if the FPGA is not configured yet (avoids break/garbage). */
-    gpio_pullup_en(LINK_PIN_RX);
-}
 
 static void console_uart_init(void)
 {
@@ -274,20 +514,16 @@ static void console_uart_init(void)
 void app_main(void)
 {
     con_lock = xSemaphoreCreateMutex();
+    attn_sem = xSemaphoreCreateBinary();
 
-    ESP_LOGI(TAG, "UART1 link: %d baud 8N1, TX=GPIO%d RX=GPIO%d RTS=GPIO%d CTS=GPIO%d, flow control %s",
-             LINK_BAUD, LINK_PIN_TX, LINK_PIN_RX, LINK_PIN_RTS, LINK_PIN_CTS,
-             LINK_FLOW_CONTROL ? "on" : "off");
-
+    ESP_ERROR_CHECK(fpga_link_init(on_attn, NULL));
     console_uart_init();
-    link_uart_init();
 
-    /* Drop anything received while the FPGA was configuring. */
-    uart_flush_input(LINK_UART);
-
-    con_puts("\r\nESP32-S3 <-> FPGA bridge. Type a line and press Enter.\r\n");
+    con_puts("\r\nESP32-S3 <-> FPGA bridge (SPI). Type a line and press Enter, or /help.\r\n");
     con_prompt();
 
     xTaskCreate(link_rx_task, "link_rx", 4096, NULL, 6, NULL);
     xTaskCreate(console_task, "console", 4096, NULL, 5, NULL);
+
+    ESP_LOGI(TAG, "started");
 }

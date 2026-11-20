@@ -124,19 +124,27 @@ set_property -dict { PACKAGE_PIN E17   IOSTANDARD LVCMOS33 } [get_ports { LCD_BL
 
 
 ##Pmod Header JB
-## ESP32 UART link (PROVISIONAL layout - rearrange to match the ESP32 board's header)
+## ESP32 SPI link (wb_esp_spi).  The ESP32-S3 is the SPI master; the ESP32 pins
+## below are the S3's SPI2 (FSPI) IO_MUX pins, which avoid the slower GPIO matrix.
 ## Pmod JB, front view; fits a 2x5 connector over the VCC..2/8 columns:
 ##            VCC  GND   4    3    2    1        <- top row
 ##            VCC  GND  10    9    8    7        <- bottom row
-##   JB4  = ESP_TXD   (FPGA -> ESP32 RX)     JB10 = ESP_RXD   (ESP32 TX  -> FPGA)
-##   JB3  = ESP_RTS_N (FPGA -> ESP32 CTS)    JB9  = ESP_CTS_N (ESP32 RTS -> FPGA)
-##   JB2, JB8 = spare (reserved for ESP32 EN / attention line)
+##   JB4  = ESP_CS_N  (ESP32 GPIO10, FSPICS0)   JB10 = ESP_MOSI (ESP32 GPIO11, FSPID)
+##   JB3  = ESP_SCLK  (ESP32 GPIO12, FSPICLK)   JB9  = ESP_MISO (ESP32 GPIO13, FSPIQ)
+##   JB2  = ESP_ATTN  (ESP32 GPIO9, input)      JB8  = spare
 ##   GND must be connected.  Do NOT connect Pmod VCC to the ESP32 - power it from its own USB.
-## Inputs have pull-ups so an unplugged link reads as an idle line / "not ready".
-set_property -dict { PACKAGE_PIN H14   IOSTANDARD LVCMOS33 } [get_ports { ESP_TXD }];   #jb[4]
-set_property -dict { PACKAGE_PIN H16   IOSTANDARD LVCMOS33 PULLUP TRUE } [get_ports { ESP_RXD }];   #jb[10]
-set_property -dict { PACKAGE_PIN G16   IOSTANDARD LVCMOS33 } [get_ports { ESP_RTS_N }]; #jb[3]
-set_property -dict { PACKAGE_PIN G13   IOSTANDARD LVCMOS33 PULLUP TRUE } [get_ports { ESP_CTS_N }]; #jb[9]
+## CS# is pulled up and SCLK/MOSI pulled down so an unplugged link reads as idle.
+set_property -dict { PACKAGE_PIN H14   IOSTANDARD LVCMOS33 PULLUP TRUE }   [get_ports { ESP_CS_N }]; #jb[4]
+set_property -dict { PACKAGE_PIN H16   IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { ESP_MOSI }]; #jb[10]
+set_property -dict { PACKAGE_PIN G16   IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { ESP_SCLK }]; #jb[3]
+set_property -dict { PACKAGE_PIN G13   IOSTANDARD LVCMOS33 }               [get_ports { ESP_MISO }]; #jb[9]
+set_property -dict { PACKAGE_PIN F16   IOSTANDARD LVCMOS33 }               [get_ports { ESP_ATTN }]; #jb[2]
+## The SPI inputs are oversampled by the 100 MHz system clock through 2-FF
+## synchronizers, so there is no SCLK clock domain to time.
+set_false_path -from [get_ports { ESP_SCLK ESP_CS_N ESP_MOSI }]
+set_false_path -to   [get_ports { ESP_MISO ESP_ATTN }]
+## The previous ESP32 UART link (hdl/esp32_uart/wb_esp.sv) used the same header:
+##   JB4 = ESP_TXD, JB10 = ESP_RXD (PULLUP), JB3 = ESP_RTS_N, JB9 = ESP_CTS_N (PULLUP)
 ## Original JB template:
 
 #set_property -dict { PACKAGE_PIN D14   IOSTANDARD LVCMOS33 } [get_ports { JB[1] }]; #IO_L1P_T0_AD0P_15 Sch=jb[1]

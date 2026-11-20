@@ -14,10 +14,11 @@
  *	o Parameterized boardio - leds, switches, buttons, rgb_leds (customized by board type)
  *	o Seven-segment display controller
  *	o ST7796S SPI TFT LCD controller (replaces the 80 x 30 text VGA)
- *	o ESP32 UART link (Wi-Fi co-processor)
+ *	o ESP32 SPI link (Wi-Fi co-processor; the ESP32 is the SPI master).  The
+ *	  UART version (hdl/esp32_uart/wb_esp.sv) is kept for other projects.
  * and the wb_err peripheral which generates an wb acknowledge if no other peripheral is addressed
  *
- * Interrupts: o_irq0 = board I/O, o_irq1 = LCD, o_irq2 = ESP32 UART
+ * Interrupts: o_irq0 = board I/O, o_irq1 = LCD, o_irq2 = ESP32 SPI link
  *
  * This wrapper is customized for the Digilent Nexys A7 (Nexys 4 DDR) board
  * 
@@ -58,8 +59,8 @@ module wb_subsystem (
     // ST7796S LCD outputs
     LCD_SCLK, LCD_MOSI, LCD_CS_N, LCD_DC, LCD_RST_N, LCD_BL,
 
-    // ESP32 UART link
-    ESP_TXD, ESP_RXD, ESP_RTS_N, ESP_CTS_N,
+    // ESP32 SPI link
+    ESP_SCLK, ESP_CS_N, ESP_MOSI, ESP_MISO, ESP_ATTN,
 
     // debug output
     wb_debug
@@ -118,11 +119,12 @@ module wb_subsystem (
     output logic LCD_RST_N;		// panel reset (asserted low)
     output logic LCD_BL;		// backlight enable
 
-    // ESP32 UART link (names from the FPGA's point of view)
-    output logic ESP_TXD;		// FPGA -> ESP32 RX
-    input  logic ESP_RXD;		// ESP32 TX -> FPGA
-    output logic ESP_RTS_N;		// FPGA -> ESP32 CTS (low = FPGA can accept data)
-    input  logic ESP_CTS_N;		// ESP32 RTS -> FPGA (low = ESP32 can accept data)
+    // ESP32 SPI link (the ESP32 is the SPI master)
+    input  logic ESP_SCLK;		// SPI clock from the ESP32 (mode 0)
+    input  logic ESP_CS_N;		// chip select from the ESP32 (asserted low)
+    input  logic ESP_MOSI;		// ESP32 -> FPGA data
+    output logic ESP_MISO;		// FPGA -> ESP32 data
+    output logic ESP_ATTN;		// FPGA -> ESP32 attention request (active high)
 
     // debug outputs
     output logic [31:0] wb_debug;
@@ -161,7 +163,7 @@ module wb_subsystem (
     logic [3:0] o_esp_sel;
     logic [31:0] o_esp_addr, o_esp_data;
     logic [31:0] i_esp_data;
-    logic	 esp_irq;	// RX threshold/timeout or TX low-water (if enabled)
+    logic	 esp_irq;	// RX threshold, TX low-water, end of write, mailbox (if enabled)
 
     // ------------------------------------------------------------
     // RGB LED port mapping
@@ -235,7 +237,7 @@ module wb_subsystem (
 	.i_s3_ack(i_lcd_ack),
 	.i_s3_data(i_lcd_data),
 
-	// Device 4: ESP32 UART link
+	// Device 4: ESP32 SPI link
 	.o_s4_cyc(o_esp_cyc),
 	.o_s4_stb(o_esp_stb),
 	.o_s4_we(o_esp_we),
@@ -358,12 +360,11 @@ module wb_subsystem (
     );
 
     // ------------------------------------------------------------
-    // ESP32 UART link (Device 3'b100)
+    // ESP32 SPI link (Device 3'b100)
     // ------------------------------------------------------------
-    wb_esp #(
+    wb_esp_spi #(
 	.RX_LG(12),		// 4 KB RX FIFO (one RAMB36)
-	.TX_LG(10),		// 1 KB TX FIFO (one RAMB18)
-	.RTS_MARGIN(32)
+	.TX_LG(10)		// 1 KB TX FIFO (one RAMB18)
     ) u_esp (
 	.i_clk(i_clk),
 	.i_reset(sysrst),
@@ -378,10 +379,11 @@ module wb_subsystem (
 	.o_wb_data(i_esp_data),
 	.o_wb_ack(i_esp_ack),
 
-	.ESP_TXD(ESP_TXD),
-	.ESP_RXD(ESP_RXD),
-	.ESP_RTS_N(ESP_RTS_N),
-	.ESP_CTS_N(ESP_CTS_N),
+	.ESP_SCLK(ESP_SCLK),
+	.ESP_CS_N(ESP_CS_N),
+	.ESP_MOSI(ESP_MOSI),
+	.ESP_MISO(ESP_MISO),
+	.ESP_ATTN(ESP_ATTN),
 
 	.o_irq(esp_irq)
     );

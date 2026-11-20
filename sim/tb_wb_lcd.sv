@@ -25,7 +25,7 @@ module tb_wb_lcd;
 
     logic sclk, mosi, cs_n, dc, rst_n, bl;
     logic irq0, irq1, irq2;
-    logic esp_txd, esp_rts_n;
+    logic esp_miso, esp_attn;
 
     wb_subsystem dut (
         .i_clk(clk), .i_reset(rst),
@@ -36,7 +36,7 @@ module tb_wb_lcd;
         .AN(), .DP(), .Digits_Bits(),
         .LCD_SCLK(sclk), .LCD_MOSI(mosi), .LCD_CS_N(cs_n), .LCD_DC(dc),
         .LCD_RST_N(rst_n), .LCD_BL(bl),
-        .ESP_TXD(esp_txd), .ESP_RXD(1'b1), .ESP_RTS_N(esp_rts_n), .ESP_CTS_N(1'b1),
+        .ESP_SCLK(1'b0), .ESP_CS_N(1'b1), .ESP_MOSI(1'b0), .ESP_MISO(esp_miso), .ESP_ATTN(esp_attn),
         .wb_debug()
     );
 
@@ -189,18 +189,17 @@ module tb_wb_lcd;
         expect_bytes(exp);
         $display("[%0t] flush test done", $time);
 
-        // ---- ESP32 UART in region 4, and unused regions 5-7 ----
+        // ---- ESP32 SPI link in region 4, and unused regions 5-7 ----
         wb_xfer_abs(0, 32'h0004_0030, 0, q);		// ESP_ID
-        if (q !== 32'h4553_3332) begin $error("ESP ID %h", q); errors++; end
-        wb_xfer_abs(1, 32'h0004_0008, 50, q);		// BAUDDIV = 2 Mbaud
-        wb_xfer_abs(1, 32'h0004_0000, 32'h9, q);	// LOOPBACK | RX_IRQ_EN
-        if (irq2 !== 0) begin $error("ESP IRQ before data"); errors++; end
-        wb_xfer_abs(1, 32'h0004_0020, 32'h5A, q);	// TXDATA
-        do wb_xfer_abs(0, 32'h0004_000C, 0, q); while (q[15:0] == 0);	// wait for RX level
+        if (q !== 32'h4553_5049) begin $error("ESP ID %h", q); errors++; end
+        if (irq2 !== 0) begin $error("ESP IRQ before enable"); errors++; end
+        wb_xfer_abs(1, 32'h0004_0000, 32'h42, q);	// TX_IRQ_EN | ATTN (TX empty -> TX IRQ)
         if (irq2 !== 1) begin $error("ESP IRQ not on o_irq2"); errors++; end
-        wb_xfer_abs(0, 32'h0004_0028, 0, q);		// RXDATA
-        if (q !== 32'h5A) begin $error("ESP loopback byte %h", q); errors++; end
-        if (esp_txd !== 1) begin $error("ESP_TXD not idle in loopback"); errors++; end
+        @(posedge clk);
+        if (esp_attn !== 1) begin $error("ESP_ATTN not driven"); errors++; end
+        if (esp_miso !== 1) begin $error("ESP_MISO idle should be 1 (0xA5 sync)"); errors++; end
+        wb_xfer_abs(1, 32'h0004_0000, 32'h0, q);
+        if (irq2 !== 0) begin $error("ESP IRQ after disable"); errors++; end
         for (int r = 5; r < 8; r++) begin			// free regions must still ACK
             wb_xfer_abs(0, 32'(r) << 16, 0, q);
             if (q !== 32'hDEAD_BEEF) begin $error("region %0d read %h", r, q); errors++; end
