@@ -58,6 +58,10 @@ logs/
 *~
 
 # ---- OS ----------------------------------------------------------------------
+/build/
+/sim/qparams.mem
+/sim/pixels.mem
+/sim/weights.mem
 Thumbs.db
 desktop.ini
 .DS_Store

@@ -20,7 +20,7 @@ module tb_wb_lcd;
 
     logic cyc=0, stb=0, we=0;
     logic [31:0] addr=0, wdata=0, rdata;
-    logic ack;
+    logic ack,stall;
     logic [3:0] sel = 4'hF;
 
     logic sclk, mosi, cs_n, dc, rst_n, bl;
@@ -31,6 +31,7 @@ module tb_wb_lcd;
         .i_clk(clk), .i_reset(rst),
         .i_wb_cyc(cyc), .i_wb_stb(stb), .i_wb_we(we), .i_wb_addr(addr),
         .i_wb_data(wdata), .i_wb_sel(sel), .o_wb_ack(ack), .o_wb_data(rdata),
+        .o_wb_stall(stall),
         .o_irq0(irq0), .o_irq1(irq1), .o_irq2(irq2),
         .btns('0), .sw('0), .leds(), .rgb1RGB(), .rgb2RGB(),
         .AN(), .DP(), .Digits_Bits(),
@@ -60,6 +61,28 @@ module tb_wb_lcd;
     endtask
     task automatic wr(input logic [7:0] off, input logic [31:0] d);
         logic [31:0] q; wb_xfer(1, off, d, q);
+    endtask
+    task automatic check_delayed_route();
+        integer timeout;
+        begin
+            @(negedge clk); cyc=1; stb=1; we=0; addr=32'h00050000;
+            // Queue a second region while the first is backpressured.
+            @(negedge clk); addr=32'h00060000;
+            if (!stall) $fatal(1,"missing backpressure for delayed CNN read");
+            timeout=0;
+            while(!ack && timeout<16) begin @(negedge clk); timeout++; end
+            if(!ack || rdata!==32'h434e4e33) $fatal(1,"delayed CNN ACK lost when master address advanced: %h",rdata);
+            // First ACK retires at the next edge; queued request is accepted
+            // only on the following edge after STALL has fallen.
+            @(negedge clk);
+            if (stall) $fatal(1,"STALL did not clear after CNN ACK");
+            @(negedge clk); stb=0;
+            timeout=0;
+            while(!ack && timeout<16) begin @(negedge clk); timeout++; end
+            if(!ack || rdata!==32'hdeadbeef) $fatal(1,"queued free-region response lost: %h",rdata);
+            @(negedge clk); cyc=0;
+            @(negedge clk);
+        end
     endtask
     task automatic rd(input logic [7:0] off, output logic [31:0] q);
         wb_xfer(0, off, 0, q);
@@ -107,6 +130,8 @@ module tb_wb_lcd;
         repeat (10) @(posedge clk);
         rst = 0;
         repeat (10) @(posedge clk);
+
+        check_delayed_route();
 
         // ---- ID / reset values ----
         rd(R_ID, q);      if (q !== 32'h37373936) begin $error("ID %h", q); errors++; end
@@ -189,7 +214,7 @@ module tb_wb_lcd;
         expect_bytes(exp);
         $display("[%0t] flush test done", $time);
 
-        // ---- ESP32 UART in region 4, and unused regions 5-7 ----
+        // ---- ESP32 UART in region 4, CNN in region 5, unused regions 6-7 ----
         wb_xfer_abs(0, 32'h0004_0030, 0, q);		// ESP_ID
         if (q !== 32'h4553_3332) begin $error("ESP ID %h", q); errors++; end
         wb_xfer_abs(1, 32'h0004_0008, 50, q);		// BAUDDIV = 2 Mbaud
@@ -201,7 +226,9 @@ module tb_wb_lcd;
         wb_xfer_abs(0, 32'h0004_0028, 0, q);		// RXDATA
         if (q !== 32'h5A) begin $error("ESP loopback byte %h", q); errors++; end
         if (esp_txd !== 1) begin $error("ESP_TXD not idle in loopback"); errors++; end
-        for (int r = 5; r < 8; r++) begin			// free regions must still ACK
+        wb_xfer_abs(0,32'h0005_0000,0,q);
+        if(q !== 32'h434e4e33) begin $error("CNN ID %h",q); errors++; end
+        for (int r = 6; r < 8; r++) begin			// free regions must still ACK
             wb_xfer_abs(0, 32'(r) << 16, 0, q);
             if (q !== 32'hDEAD_BEEF) begin $error("region %0d read %h", r, q); errors++; end
             wb_xfer_abs(1, 32'(r) << 16, 32'hDEAD_BEEF, q);

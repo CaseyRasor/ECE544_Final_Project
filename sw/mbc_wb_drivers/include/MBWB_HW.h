@@ -26,7 +26,8 @@
  *   - Region 2: Error peripheral
  *   - Region 3: ST7796S SPI TFT LCD (replaces the VGA text display)
  *   - Region 4: ESP32 UART link
- *   - Regions 5-7: unused (answered by the error peripheral)
+ *   - Region 5: MobileNet CNN
+ *   - Regions 6-7: unused (answered by the error peripheral)
  * Each peripheral occupies one 64 KB MMIO region.
  *
  * All MBWB peripherals use 32-bit registers with:
@@ -63,6 +64,8 @@ extern "C" {
 #define MBWB_ERR_BASEADDR        (MBWB_MMIO_BASEADDR + 0x00020000U)
 #define MBWB_LCD_BASEADDR        (MBWB_MMIO_BASEADDR + 0x00030000U)
 #define MBWB_ESP_BASEADDR        (MBWB_MMIO_BASEADDR + 0x00040000U)
+#define MBWB_CNN_BASEADDR        (MBWB_MMIO_BASEADDR + 0x00050000U)
+#define MBWB_CNN_INTERRUPT_ID    6U
 
 #define MBWB_PERIPHERAL_REGION_SIZE  0x00010000U
 
@@ -232,7 +235,7 @@ extern "C" {
  * inputs are external signals and therefore require MBWB-specific constants.
  *
  * The interrupt controller treats inputs 2-5 as rising-edge sensitive
- * (C_KIND_OF_INTR = 0xFFFFFFFC), so a Wishbone IRQ that stays high does not
+ * (C_KIND_OF_INTR = 0xFFFFFFBC; CNN input 6 is level-high), so a Wishbone IRQ on inputs 2-5 that stays high does not
  * interrupt again until it has gone low.
  */
 #define MBWB_BIO_INTERRUPT_ID        2U  // wb_irq0: board I/O

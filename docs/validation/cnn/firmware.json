@@ -1,0 +1,15 @@
+{
+  "workspace": "build/vitis_cnn_autonomous",
+  "report": "0x00018fa0",
+  "text_bytes": 101520,
+  "data_bytes": 698,
+  "bss_bytes": 70366,
+  "sha256": {
+    "sw/apps/test_mbwb_cnn_freertos.c": "4b7ad38d0d8f8b31fa8c290cdb449ccbf90122d865613ace0bab67be4a63c38a",
+    "sw/mbc_wb_drivers/include/MBWB_CNN.h": "0c7cf9b9ed35dd0890f8fa91f9130050b08db0cb5480cc309215d2dc794a1d02",
+    "sw/mbc_wb_drivers/include/MBWB_HW.h": "68609b6402430a86506929cb3b6bcc57685a7101e627d0de606bff5e25faa362",
+    "Verilog-MobileNet/build/fixtures/cnn_test_images.h": "5d641f20d25f93865517ad4e7eeda76a699d268ee8c61d97448f031f7a0a131f",
+    "build/vitis_cnn_autonomous/cnn_test/build/cnn_test.elf": "ec6a6f773399ca6a0b425d2c9d2670b3d48fc79943366f0270e742671be828b8",
+    "build/system/cnn_system.xsa": "7f752f44a8aa730120e31528ab5c7f7ee9c9e8829412a28e8ae5eefa1f2e8e59"
+  }
+}

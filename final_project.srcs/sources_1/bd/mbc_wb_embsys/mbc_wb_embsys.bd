@@ -1,12 +1,12 @@
 {
   "design": {
     "design_info": {
-      "boundary_crc": "0x92E4EDF1E49BD682",
+      "boundary_crc": "0x8C4A7BB94BF16E50",
       "device": "xc7a100tcsg324-1",
-      "gen_directory": "../../../../final_project.gen/sources_1/bd/mbc_wb_embsys",
+      "gen_directory": "r:/final_project.gen/sources_1/bd/mbc_wb_embsys",
       "name": "mbc_wb_embsys",
       "rev_ctrl_bd_flag": "RevCtrlBdOff",
-      "synth_flow_mode": "Hierarchical",
+      "synth_flow_mode": "None",
       "tool_version": "2026.1",
       "validated": "true"
     },
@@ -97,7 +97,7 @@
         "direction": "I",
         "parameters": {
           "CLK_DOMAIN": {
-            "value": "mbc_wb_embsys_Clk",
+            "value": "mbc_wb_embsys_sysclk",
             "value_src": "default"
           },
           "FREQ_HZ": {
@@ -196,6 +196,19 @@
         "direction": "I",
         "left": "0",
         "right": "0"
+      },
+      "wb_irq3": {
+        "type": "intr",
+        "direction": "I",
+        "parameters": {
+          "PortWidth": {
+            "value": "1",
+            "value_src": "default_prop"
+          },
+          "SENSITIVITY": {
+            "value": "LEVEL_HIGH"
+          }
+        }
       }
     },
     "components": {
@@ -678,6 +691,9 @@
         "parameters": {
           "C_HAS_FAST": {
             "value": "1"
+          },
+          "C_KIND_OF_INTR": {
+            "value": "0xFFFFFFBC"
           }
         },
         "interface_ports": {
@@ -724,8 +740,13 @@
             "value_src": "propagated",
             "value_mode": "auto"
           },
+          "IN6_WIDTH": {
+            "value": "1",
+            "value_src": "propagated",
+            "value_mode": "auto"
+          },
           "NUM_PORTS": {
-            "value": "6"
+            "value": "7"
           }
         }
       },
@@ -1043,13 +1064,13 @@
           "microblaze_0_axi_intc/s_axi_aclk",
           "microblaze_0_axi_intc/processor_clk",
           "microblaze_0_local_memory/Clk",
-          "rst_Clk_100M/slowest_sync_clk",
           "axi_timer_0/s_axi_aclk",
           "axi_timer_1/s_axi_aclk",
-          "axi_uartlite_0/s_axi_aclk",
           "axlite2wbsp_0/s_axi_aclk",
           "mdm_1/S_AXI_ACLK",
-          "axi_gpio_0/s_axi_aclk"
+          "axi_gpio_0/s_axi_aclk",
+          "rst_Clk_100M/slowest_sync_clk",
+          "axi_uartlite_0/s_axi_aclk"
         ]
       },
       "microblaze_0_intr": {
@@ -1084,10 +1105,16 @@
           "microblaze_0_axi_intc/s_axi_aresetn",
           "axi_timer_0/s_axi_aresetn",
           "axi_timer_1/s_axi_aresetn",
-          "axi_uartlite_0/s_axi_aresetn",
           "axlite2wbsp_0/s_axi_aresetn",
           "mdm_1/S_AXI_ARESETN",
-          "axi_gpio_0/s_axi_aresetn"
+          "axi_gpio_0/s_axi_aresetn",
+          "axi_uartlite_0/s_axi_aresetn"
+        ]
+      },
+      "wb_irq3_1": {
+        "ports": [
+          "wb_irq3",
+          "microblaze_0_xlconcat/In6"
         ]
       }
     },

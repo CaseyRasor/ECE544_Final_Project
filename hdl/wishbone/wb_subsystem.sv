@@ -17,7 +17,7 @@
  *	o ESP32 UART link (Wi-Fi co-processor)
  * and the wb_err peripheral which generates an wb acknowledge if no other peripheral is addressed
  *
- * Interrupts: o_irq0 = board I/O, o_irq1 = LCD, o_irq2 = ESP32 UART
+ * Interrupts: o_irq0 = board I/O, o_irq1 = LCD, o_irq2 = ESP32 UART, o_irq3 = CNN
  *
  * This wrapper is customized for the Digilent Nexys A7 (Nexys 4 DDR) board
  * 
@@ -38,10 +38,11 @@ module wb_subsystem (
     i_wb_data,
     i_wb_sel,
     o_wb_ack,
+    o_wb_stall,
     o_wb_data,
     
     // (Optional) interrupt outputs
-    o_irq0, o_irq1, o_irq2,
+    o_irq0, o_irq1, o_irq2, o_irq3,
 
     // board IO (switches, buttons, leds, RGB leds
     btns,
@@ -91,12 +92,17 @@ module wb_subsystem (
     input  logic [31:0]  i_wb_data;
     input  logic [3:0]   i_wb_sel;  
     output logic         o_wb_ack;
+    output logic         o_wb_stall;
     output logic [31:0]  o_wb_data;
 
     // (Optional) interrupt outputs
     output logic o_irq0;
     output logic o_irq1;
     output logic o_irq2;
+    output logic o_irq3;
+    logic cnn_cyc,cnn_stb,cnn_we,cnn_ack;
+    logic [31:0] cnn_addr,cnn_wdata,cnn_rdata;
+    logic [3:0] cnn_sel;
 
     // parameterized switches, buttons, leds, RGB LEDS
     input logic [NUM_BTNS-1:0]		btns;
@@ -246,7 +252,11 @@ module wb_subsystem (
 	.i_s4_data(i_esp_data),
 
         // Mux output
+        .o_s5_cyc(cnn_cyc),.o_s5_stb(cnn_stb),.o_s5_we(cnn_we),
+        .o_s5_addr(cnn_addr),.o_s5_data(cnn_wdata),.o_s5_sel(cnn_sel),
+        .i_s5_ack(cnn_ack),.i_s5_data(cnn_rdata),
         .o_wb_ack(o_wb_ack),
+        .o_wb_stall(o_wb_stall),
         .o_wb_data(o_wb_data)
     );
 
@@ -387,6 +397,10 @@ module wb_subsystem (
     );
 
     // IRQs
+    wb_cnn u_cnn (
+        .i_clk(i_clk),.i_reset(sysrst),.i_wb_cyc(cnn_cyc),.i_wb_stb(cnn_stb),.i_wb_we(cnn_we),
+        .i_wb_addr(cnn_addr),.i_wb_data(cnn_wdata),.i_wb_sel(cnn_sel),
+        .o_wb_ack(cnn_ack),.o_wb_data(cnn_rdata),.o_irq(o_irq3));
     assign o_irq0 = boardio_irq;
     assign o_irq1 = lcd_irq;
     assign o_irq2 = esp_irq;

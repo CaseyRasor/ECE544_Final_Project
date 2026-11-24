@@ -51,7 +51,8 @@ The bridge occupies **0x8000_0000 – 0x8007_FFFF**. Each region is 64 KB, selec
 | 2 | 0x8002_0000 | Error slave (reads `0xDEADBEEF`) | — |
 | 3 | 0x8003_0000 | LCD | `wb_irq1` → 3 |
 | 4 | 0x8004_0000 | ESP32 UART | `wb_irq2` → 5 |
-| 5–7 | 0x8005_0000+ | Free (error slave) | — |
+| 5 | 0x8005_0000 | MobileNet CNN | `wb_irq3` → 6 (level-high) |
+| 6–7 | 0x8006_0000+ | Free (error slave) | — |
 
 Other INTC inputs: 0 and 1 are the AXI timers, 4 is the UART Lite. Inputs 2–5 are rising-edge triggered.
 
@@ -115,5 +116,9 @@ Platforms and applications aren't in the repo; create them from the sources:
 
 The pins, baud rate (115200) and flow-control setting are at the top of `src/main.c`, and they must match `TEST_ESP_LINK_BAUD` / `TEST_ESP_FLOW_CONTROL` in `sw/apps/test_mbwb_esp.c`.
 
+The fixed-profile MobileNet accelerator and FreeRTOS/JTAG test are described in
+[MobileNet integration and validation](docs/cnn-implementation.md). CNN RTL stays
+in the `Verilog-MobileNet` submodule.
+
 ### Simulation
-Run `sim\run_sim.bat` (full Wishbone subsystem) or `sim\esp\run_sim_esp.bat` (`wb_esp`, 14 tests). Each runs xsim in batch mode and ends with `TEST PASSED`. If Vivado isn't installed in `C:\AMDDesignTools\2026.1`, edit `VIVADO_BIN` at the top of each `.bat` file first.
+Run `sim\run_sim.bat` (full Wishbone subsystem) or `sim\esp\run_sim_esp.bat` (`wb_esp`, 14 tests). Each runs xsim in batch mode and ends with `TEST PASSED`. If Vivado isn't installed in `C:\AMDDesignTools\2026.1`, set the `VIVADO_BIN` environment variable before running the scripts.

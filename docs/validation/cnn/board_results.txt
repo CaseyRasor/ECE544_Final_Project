@@ -1,0 +1,16 @@
+CNN_FPGA_PROGRAMMED
+CNN_FREERTOS_ELF_DOWNLOADED
+CNN_BOARD_ID 0x434e4e33
+CNN_FREERTOS_READY report=0x00018fa0
+CNN_BUILT_IN_MODEL_CRC32_VERIFIED bytes=219592 crc=0xc184bf5f
+CNN_BOARD_PASS irq=0 frame=0 scores=-35 -42 -46 -19 class=3 cycles=17938797
+CNN_BOARD_PASS irq=0 frame=1 scores=46 -1 -11 -20 class=0 cycles=17938797
+CNN_BOARD_PASS irq=0 frame=2 scores=-67 27 10 -75 class=1 cycles=17938797
+CNN_BOARD_PASS irq=0 frame=3 scores=-72 -10 -8 -36 class=2 cycles=17938797
+CNN_BOARD_PASS irq=0 frame=4 scores=-71 -58 -35 15 class=3 cycles=17938797
+CNN_BOARD_PASS irq=1 frame=0 scores=-35 -42 -46 -19 class=3 cycles=17938797
+CNN_BOARD_PASS irq=1 frame=1 scores=46 -1 -11 -20 class=0 cycles=17938797
+CNN_BOARD_PASS irq=1 frame=2 scores=-67 27 10 -75 class=1 cycles=17938797
+CNN_BOARD_PASS irq=1 frame=3 scores=-72 -10 -8 -36 class=2 cycles=17938797
+CNN_BOARD_PASS irq=1 frame=4 scores=-71 -58 -35 15 class=3 cycles=17938797
+CNN_BOARD_TEST_PASSED irq_count=5

@@ -1,0 +1,136 @@
+Copyright 1986-2022 Xilinx, Inc. All Rights Reserved. Copyright 2022-2026 Advanced Micro Devices, Inc. All Rights Reserved.
+---------------------------------------------------------------------------------------------------------------------------------------------
+| Tool Version : Vivado v.2026.1 (win64) Build 6511674 Tue Jun 16 11:02:23 MDT 2026
+| Date         : Sat Nov 21 13:26:31 2026
+| Host         : Susurrus running 64-bit major release  (build 9200)
+| Command      : report_utilization -hierarchical -file R:/build/system/utilization_hierarchical.rpt
+| Design       : mbc_wb_nexys4DDR
+| Device       : xc7a100tcsg324-1
+| Speed File   : -1
+| Design State : Routed
+---------------------------------------------------------------------------------------------------------------------------------------------
+
+Utilization Design Information
+
+Table of Contents
+-----------------
+1. Utilization by Hierarchy
+
+1. Utilization by Hierarchy
+---------------------------
+
++----------------------------------------------------------------------+---------------------------------------------+------------+------------+---------+------+------+--------+--------+------------+
+|                               Instance                               |                    Module                   | Total LUTs | Logic LUTs | LUTRAMs | SRLs |  FFs | RAMB36 | RAMB18 | DSP Blocks |
++----------------------------------------------------------------------+---------------------------------------------+------------+------------+---------+------+------+--------+--------+------------+
+| mbc_wb_nexys4DDR                                                     |                                       (top) |       8330 |       8121 |     118 |   91 | 4626 |    129 |      3 |          4 |
+|   (mbc_wb_nexys4DDR)                                                 |                                       (top) |         10 |         10 |       0 |    0 |   33 |      0 |      0 |          0 |
+|   u_embsys                                                           |                               mbc_wb_embsys |       2723 |       2514 |     118 |   91 | 2534 |     64 |      0 |          0 |
+|     axi_gpio_0                                                       |                  mbc_wb_embsys_axi_gpio_0_1 |         63 |         63 |       0 |    0 |  222 |      0 |      0 |          0 |
+|       U0                                                             |                                    axi_gpio |         63 |         63 |       0 |    0 |  222 |      0 |      0 |          0 |
+|         gpio_core_1                                                  |                                   GPIO_Core |          2 |          2 |       0 |    0 |  130 |      0 |      0 |          0 |
+|         AXI_LITE_IPIF_I                                              |                               axi_lite_ipif |         61 |         61 |       0 |    0 |   58 |      0 |      0 |          0 |
+|           (I_SLAVE_ATTACHMENT)                                       |                            slave_attachment |         17 |         17 |       0 |    0 |   52 |      0 |      0 |          0 |
+|     axi_timer_0                                                      |                 mbc_wb_embsys_axi_timer_0_0 |        293 |        293 |       0 |    0 |  241 |      0 |      0 |          0 |
+|       U0                                                             |                               axi_timer_626 |        293 |        293 |       0 |    0 |  241 |      0 |      0 |          0 |
+|         AXI4_LITE_I                                                  |           axi_lite_ipif__parameterized0_627 |        165 |        165 |       0 |    0 |   62 |      0 |      0 |          0 |
+|           I_SLAVE_ATTACHMENT                                         |        slave_attachment__parameterized0_635 |        165 |        165 |       0 |    0 |   62 |      0 |      0 |          0 |
+|             (I_SLAVE_ATTACHMENT)                                     |        slave_attachment__parameterized0_635 |         11 |         11 |       0 |    0 |   54 |      0 |      0 |          0 |
+|             I_DECODER                                                |         address_decoder__parameterized0_636 |        154 |        154 |       0 |    0 |    8 |      0 |      0 |          0 |
+|               (I_DECODER)                                            |         address_decoder__parameterized0_636 |        148 |        148 |       0 |    0 |    8 |      0 |      0 |          0 |
+|         TC_CORE_I                                                    |                                 tc_core_628 |        129 |        129 |       0 |    0 |  179 |      0 |      0 |          0 |
+|           COUNTER_0_I                                                |                            count_module_629 |         50 |         50 |       0 |    0 |   65 |      0 |      0 |          0 |
+|             COUNTER_I                                                |                               counter_f_634 |         50 |         50 |       0 |    0 |   33 |      0 |      0 |          0 |
+|           GEN_SECOND_TIMER.COUNTER_1_I                               |                            count_module_630 |         50 |         50 |       0 |    0 |   65 |      0 |      0 |          0 |
+|             COUNTER_I                                                |                               counter_f_633 |         50 |         50 |       0 |    0 |   33 |      0 |      0 |          0 |
+|     axi_timer_1                                                      |                 mbc_wb_embsys_axi_timer_1_0 |        294 |        294 |       0 |    0 |  241 |      0 |      0 |          0 |
+|       U0                                                             |                                   axi_timer |        294 |        294 |       0 |    0 |  241 |      0 |      0 |          0 |
+|         AXI4_LITE_I                                                  |               axi_lite_ipif__parameterized0 |        165 |        165 |       0 |    0 |   62 |      0 |      0 |          0 |
+|           I_SLAVE_ATTACHMENT                                         |            slave_attachment__parameterized0 |        165 |        165 |       0 |    0 |   62 |      0 |      0 |          0 |
+|             (I_SLAVE_ATTACHMENT)                                     |            slave_attachment__parameterized0 |         11 |         11 |       0 |    0 |   54 |      0 |      0 |          0 |
+|             I_DECODER                                                |             address_decoder__parameterized0 |        154 |        154 |       0 |    0 |    8 |      0 |      0 |          0 |
+|               (I_DECODER)                                            |             address_decoder__parameterized0 |        148 |        148 |       0 |    0 |    8 |      0 |      0 |          0 |
+|         TC_CORE_I                                                    |                                     tc_core |        129 |        129 |       0 |    0 |  179 |      0 |      0 |          0 |
+|           COUNTER_0_I                                                |                                count_module |         50 |         50 |       0 |    0 |   65 |      0 |      0 |          0 |
+|             COUNTER_I                                                |                               counter_f_625 |         50 |         50 |       0 |    0 |   33 |      0 |      0 |          0 |
+|           GEN_SECOND_TIMER.COUNTER_1_I                               |                            count_module_624 |         50 |         50 |       0 |    0 |   65 |      0 |      0 |          0 |
+|             COUNTER_I                                                |                                   counter_f |         50 |         50 |       0 |    0 |   33 |      0 |      0 |          0 |
+|     axi_uartlite_0                                                   |              mbc_wb_embsys_axi_uartlite_0_0 |         88 |         78 |       0 |   10 |  108 |      0 |      0 |          0 |
+|       U0                                                             |                                axi_uartlite |         88 |         78 |       0 |   10 |  108 |      0 |      0 |          0 |
+|         UARTLITE_CORE_I                                              |                               uartlite_core |         61 |         51 |       0 |   10 |   84 |      0 |      0 |          0 |
+|           UARTLITE_RX_I                                              |                                 uartlite_rx |         32 |         27 |       0 |    5 |   50 |      0 |      0 |          0 |
+|     axlite2wbsp_0                                                    |               mbc_wb_embsys_axlite2wbsp_0_0 |        148 |        126 |      22 |    0 |  196 |      0 |      0 |          0 |
+|       U0                                                             |                         axlite2wbsp_wrapper |        148 |        126 |      22 |    0 |  196 |      0 |      0 |          0 |
+|         axlite2wbsp                                                  |                                 axlite2wbsp |        148 |        126 |      22 |    0 |  196 |      0 |      0 |          0 |
+|           AXI_RD.axi_read_decoder                                    |                                 axilrd2wbsp |         80 |         58 |      22 |    0 |   60 |      0 |      0 |          0 |
+|           AXI_WR.axi_write_decoder                                   |                                 axilwr2wbsp |         65 |         65 |       0 |    0 |  134 |      0 |      0 |          0 |
+|     mdm_1                                                            |                       mbc_wb_embsys_mdm_1_0 |        160 |        137 |       0 |   23 |  172 |      0 |      0 |          0 |
+|       U0                                                             |                                         MDM |        160 |        137 |       0 |   23 |  172 |      0 |      0 |          0 |
+|         MDM_Core_I1                                                  |                                    MDM_Core |        129 |        106 |       0 |   23 |  148 |      0 |      0 |          0 |
+|           JTAG_CONTROL_I                                             |                                JTAG_CONTROL |        121 |        101 |       0 |   20 |  107 |      0 |      0 |          0 |
+|             (JTAG_CONTROL_I)                                         |                                JTAG_CONTROL |         39 |         39 |       0 |    0 |   95 |      0 |      0 |          0 |
+|     microblaze_0                                                     |                mbc_wb_embsys_microblaze_0_0 |       1249 |       1130 |      64 |   55 |  996 |      0 |      0 |          0 |
+|       U0                                                             |                                  MicroBlaze |       1249 |       1130 |      64 |   55 |  996 |      0 |      0 |          0 |
+|         MicroBlaze_Core_I                                            |                             MicroBlaze_Core |       1249 |       1130 |      64 |   55 |  996 |      0 |      0 |          0 |
+|           Performance.Core                                           |                              MicroBlaze_GTi |       1248 |       1129 |      64 |   55 |  989 |      0 |      0 |          0 |
+|             (Performance.Core)                                       |                              MicroBlaze_GTi |          2 |          2 |       0 |    0 |   64 |      0 |      0 |          0 |
+|             Data_Flow_I                                              |                               Data_Flow_gti |        322 |        258 |      64 |    0 |  294 |      0 |      0 |          0 |
+|               Data_Flow_Logic_I                                      |                             Data_Flow_Logic |         28 |         28 |       0 |    0 |   64 |      0 |      0 |          0 |
+|               Operand_Select_I                                       |                          Operand_Select_gti |         97 |         97 |       0 |    0 |  144 |      0 |      0 |          0 |
+|                 (Operand_Select_I)                                   |                          Operand_Select_gti |         34 |         34 |       0 |    0 |  144 |      0 |      0 |          0 |
+|               Register_File_I                                        |                           Register_File_gti |         64 |          0 |      64 |    0 |    0 |      0 |      0 |          0 |
+|               exception_registers_I1                                 |                     exception_registers_gti |         64 |         64 |       0 |    0 |   32 |      0 |      0 |          0 |
+|             Decode_I                                                 |                                  Decode_gti |        768 |        729 |       0 |   39 |  349 |      0 |      0 |          0 |
+|               (Decode_I)                                             |                                  Decode_gti |        110 |        110 |       0 |    0 |  150 |      0 |      0 |          0 |
+|               PC_Module_I                                            |                               PC_Module_gti |         84 |         68 |       0 |   16 |  128 |      0 |      0 |          0 |
+|                 (PC_Module_I)                                        |                               PC_Module_gti |         16 |          0 |       0 |   16 |   96 |      0 |      0 |          0 |
+|               PreFetch_Buffer_I1                                     |                         PreFetch_Buffer_gti |        484 |        461 |       0 |   23 |   50 |      0 |      0 |          0 |
+|                 Instruction_Prefetch_Mux[38].Gen_Instr_DFF           |                                  MB_FDR_185 |         52 |         52 |       0 |    0 |    1 |      0 |      0 |          0 |
+|                 Instruction_Prefetch_Mux[32].Gen_Instr_DFF           |                                  MB_FDR_173 |         67 |         67 |       0 |    0 |    1 |      0 |      0 |          0 |
+|                 Instruction_Prefetch_Mux[33].Gen_Instr_DFF           |                                  MB_FDR_175 |         61 |         61 |       0 |    0 |    1 |      0 |      0 |          0 |
+|             Use_Debug_Logic.Master_Core.Debug_Perf                   |                                       Debug |         93 |         77 |       0 |   16 |  242 |      0 |      0 |          0 |
+|               (Use_Debug_Logic.Master_Core.Debug_Perf)               |                                       Debug |         60 |         60 |       0 |    0 |  219 |      0 |      0 |          0 |
+|     microblaze_0_axi_intc                                            |       mbc_wb_embsys_microblaze_0_axi_intc_0 |        208 |        176 |      32 |    0 |  233 |      0 |      0 |          0 |
+|       U0                                                             |                                    axi_intc |        208 |        176 |      32 |    0 |  233 |      0 |      0 |          0 |
+|         INTC_CORE_I                                                  |                                   intc_core |         98 |         66 |      32 |    0 |  153 |      0 |      0 |          0 |
+|           (INTC_CORE_I)                                              |                                   intc_core |         66 |         66 |       0 |    0 |   89 |      0 |      0 |          0 |
+|           IVAR_FAST_MODE_GEN.IVAR_REG_MEM_AXI_CLK_GEN.IVAR_REG_MEM_I |                             shared_ram_ivar |         32 |          0 |      32 |    0 |   64 |      0 |      0 |          0 |
+|         AXI_LITE_IPIF_I                                              |               axi_lite_ipif__parameterized2 |        111 |        111 |       0 |    0 |   76 |      0 |      0 |          0 |
+|           I_SLAVE_ATTACHMENT                                         |            slave_attachment__parameterized2 |        111 |        111 |       0 |    0 |   76 |      0 |      0 |          0 |
+|             (I_SLAVE_ATTACHMENT)                                     |            slave_attachment__parameterized2 |         31 |         31 |       0 |    0 |   56 |      0 |      0 |          0 |
+|             I_DECODER                                                |             address_decoder__parameterized2 |         80 |         80 |       0 |    0 |   20 |      0 |      0 |          0 |
+|     microblaze_0_axi_periph                                          |     mbc_wb_embsys_microblaze_0_axi_periph_0 |        147 |        147 |       0 |    0 |   65 |      0 |      0 |          0 |
+|       inst                                                           |                                     bd_84d2 |        147 |        147 |       0 |    0 |   65 |      0 |      0 |          0 |
+|         sc_ul                                                        |                             bd_84d2_sc_ul_0 |        147 |        147 |       0 |    0 |   65 |      0 |      0 |          0 |
+|           inst                                                       |                     sc_ultralite_v1_0_1_top |        147 |        147 |       0 |    0 |   65 |      0 |      0 |          0 |
+|             gen_axilite_1xn.fanout_inst                              |             sc_ultralite_v1_0_1_fanout_lite |        147 |        147 |       0 |    0 |   63 |      0 |      0 |          0 |
+|               (gen_axilite_1xn.fanout_inst)                          |             sc_ultralite_v1_0_1_fanout_lite |         55 |         55 |       0 |    0 |   31 |      0 |      0 |          0 |
+|               rdata_mux                                              | sc_ultralite_v1_0_1_mux_hot__parameterized0 |         94 |         94 |       0 |    0 |   32 |      0 |      0 |          0 |
+|     microblaze_0_local_memory                                        |       microblaze_0_local_memory_imp_1SVHR4V |         64 |         62 |       0 |    2 |   22 |     64 |      0 |          0 |
+|       lmb_bram                                                       |                    mbc_wb_embsys_lmb_bram_0 |         59 |         57 |       0 |    2 |   18 |     64 |      0 |          0 |
+|         U0                                                           |                         blk_mem_gen_v8_4_13 |         59 |         57 |       0 |    2 |   18 |     64 |      0 |          0 |
+|           inst_blk_mem_gen                                           |                   blk_mem_gen_v8_4_13_synth |         59 |         57 |       0 |    2 |   18 |     64 |      0 |          0 |
+|             gnbram.gnative_mem_map_bmg.native_mem_map_blk_mem_gen    |                             blk_mem_gen_top |         59 |         57 |       0 |    2 |   18 |     64 |      0 |          0 |
+|               valid.cstr                                             |                    blk_mem_gen_generic_cstr |         59 |         57 |       0 |    2 |   18 |     64 |      0 |          0 |
+|   u_wb_subsystem                                                     |                                wb_subsystem |       5599 |       5599 |       0 |    0 | 2059 |     65 |      3 |          4 |
+|     u_wb_boardio                                                     |                                  wb_boardio |        110 |        110 |       0 |    0 |  230 |      0 |      0 |          0 |
+|       (u_wb_boardio)                                                 |                                  wb_boardio |         56 |         56 |       0 |    0 |  186 |      0 |      0 |          0 |
+|     u_7seg                                                           |                                 wb_sevenseg |        134 |        134 |       0 |    0 |  203 |      0 |      0 |          0 |
+|       (u_7seg)                                                       |                                 wb_sevenseg |         32 |         32 |       0 |    0 |  105 |      0 |      0 |          0 |
+|       u_sevensegment                                                 |                                sevensegment |        102 |        102 |       0 |    0 |   98 |      0 |      0 |          0 |
+|     u_cnn                                                            |                                      wb_cnn |       4390 |       4390 |       0 |    0 | 1002 |     64 |      1 |          4 |
+|       (u_cnn)                                                        |                                      wb_cnn |        102 |        102 |       0 |    0 |  199 |      0 |      0 |          0 |
+|       core                                                           |                                    cnn_core |       3273 |       3273 |       0 |    0 |  780 |      6 |      1 |          4 |
+|       parameter_rom                                                  |                                 cnn_weights |        991 |        991 |       0 |    0 |   21 |     54 |      0 |          0 |
+|     u_esp                                                            |                                      wb_esp |        351 |        351 |       0 |    0 |  373 |      1 |      1 |          0 |
+|       (u_esp)                                                        |                                      wb_esp |         74 |         74 |       0 |    0 |  222 |      0 |      0 |          0 |
+|       u_rx_fifo                                                      |                    lcd_fifo__parameterized1 |         93 |         93 |       0 |    0 |   49 |      1 |      0 |          0 |
+|       u_uart_rx                                                      |                                 esp_uart_rx |         90 |         90 |       0 |    0 |   40 |      0 |      0 |          0 |
+|       u_uart_tx                                                      |                                 esp_uart_tx |         54 |         54 |       0 |    0 |   31 |      0 |      0 |          0 |
+|     u_lcd                                                            |                                      wb_lcd |        149 |        149 |       0 |    0 |  192 |      0 |      1 |          0 |
+|       (u_lcd)                                                        |                                      wb_lcd |          1 |          1 |       0 |    0 |   95 |      0 |      0 |          0 |
+|       u_lcd_spi_engine                                               |                              lcd_spi_engine |         99 |         99 |       0 |    0 |   69 |      0 |      0 |          0 |
+|     u_mux                                                            |                   xil_internal_svlib_wb_mux |        456 |        456 |       0 |    0 |   56 |      0 |      0 |          0 |
++----------------------------------------------------------------------+---------------------------------------------+------------+------------+---------+------+------+--------+--------+------------+
+* Note: The sum of lower-level cells may be larger than their parent cells total, due to cross-hierarchy LUT combining
+
+

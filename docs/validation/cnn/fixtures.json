@@ -1,0 +1,13 @@
+{
+  "model_sha256": "22620a406aaa14f9e0b21e45c1e60fcc2c8da9ddad1930b2399ab6166a2571d0",
+  "raw_rgb_sha256": [
+    "1bd30ef3be5b9a135d9f9e02caf21ad519920737dfa36d9f4207a0c25a2141eb",
+    "519d966f8ed0b74a43f40050bf5957b41e0e5699557e63926a802b5a8924f23f",
+    "1500c885c8ae5a31fe24a79f74a9c005d15c93b32385bee56e3bd277324c8f8f",
+    "cfe7fadc986f6a177d7197c48cf808dddf32af837451bf281bf66da68545b26a",
+    "3a255b7ed23d6cdc1e6e0a149656d74c9735e8c0731da4967a3209fbae3af0bc"
+  ],
+  "tensor_bytes": 115460,
+  "tensorflow": "2.20.0",
+  "delegates": false
+}

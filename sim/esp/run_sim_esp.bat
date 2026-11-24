@@ -1,7 +1,7 @@
 @echo off
 REM Run the wb_esp testbench with the Vivado simulator (xsim).
 REM Usage: run from the sim\esp directory:  run_sim_esp.bat
-set VIVADO_BIN=C:\AMDDesignTools\2026.1\Vivado\bin
+if not defined VIVADO_BIN set VIVADO_BIN=C:\AMDDesignTools\2026.1\Vivado\bin
 set HDL=..\..\hdl
 
 call %VIVADO_BIN%\xvlog.bat -sv ^
