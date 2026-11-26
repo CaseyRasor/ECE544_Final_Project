@@ -1,0 +1,3 @@
+[submodule "Verilog-MobileNet"]
+	path = Verilog-MobileNet
+	url = https://github.com/jvandag/Verilog-MobileNet

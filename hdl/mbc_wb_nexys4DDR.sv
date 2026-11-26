@@ -213,6 +213,7 @@ module mbc_wb_nexys4DDR (
     	.o_irq0(wb_irq0),
     	.o_irq1(wb_irq1),
     	.o_irq2(wb_irq2),
+    	.o_irq3(),		// CNN IRQ: not yet wired to the block design (polling only)
 
     	// Board I/O - Buttons switches, leds, RGB LEDs
     	.btns(btns_raw),

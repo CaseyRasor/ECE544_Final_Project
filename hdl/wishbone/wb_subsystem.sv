@@ -18,7 +18,7 @@
  *	  UART version (hdl/esp32_uart/wb_esp.sv) is kept for other projects.
  * and the wb_err peripheral which generates an wb acknowledge if no other peripheral is addressed
  *
- * Interrupts: o_irq0 = board I/O, o_irq1 = LCD, o_irq2 = ESP32 SPI link
+ * Interrupts: o_irq0 = board I/O, o_irq1 = LCD, o_irq2 = ESP32 SPI link, o_irq3 = CNN
  *
  * This wrapper is customized for the Digilent Nexys A7 (Nexys 4 DDR) board
  * 
@@ -43,7 +43,7 @@ module wb_subsystem (
     o_wb_data,
     
     // (Optional) interrupt outputs
-    o_irq0, o_irq1, o_irq2,
+    o_irq0, o_irq1, o_irq2, o_irq3,
 
     // board IO (switches, buttons, leds, RGB leds
     btns,
@@ -100,6 +100,7 @@ module wb_subsystem (
     output logic o_irq0;
     output logic o_irq1;
     output logic o_irq2;
+    output logic o_irq3;
 
     // parameterized switches, buttons, leds, RGB LEDS
     input logic [NUM_BTNS-1:0]		btns;
@@ -166,6 +167,13 @@ module wb_subsystem (
     logic [31:0] o_esp_addr, o_esp_data;
     logic [31:0] i_esp_data;
     logic	 esp_irq;	// RX threshold, TX low-water, end of write, mailbox (if enabled)
+
+    logic o_cnn_cyc, o_cnn_stb, o_cnn_we;
+    logic i_cnn_ack;
+    logic [3:0] o_cnn_sel;
+    logic [31:0] o_cnn_addr, o_cnn_data;
+    logic [31:0] i_cnn_data;
+    logic	 cnn_irq;	// inference done / error (level, if enabled)
 
     // ------------------------------------------------------------
     // RGB LED port mapping
@@ -248,6 +256,16 @@ module wb_subsystem (
 	.o_s4_sel(o_esp_sel),
 	.i_s4_ack(i_esp_ack),
 	.i_s4_data(i_esp_data),
+
+	// Device 5: MobileNet CNN
+	.o_s5_cyc(o_cnn_cyc),
+	.o_s5_stb(o_cnn_stb),
+	.o_s5_we(o_cnn_we),
+	.o_s5_addr(o_cnn_addr),
+	.o_s5_data(o_cnn_data),
+	.o_s5_sel(o_cnn_sel),
+	.i_s5_ack(i_cnn_ack),
+	.i_s5_data(i_cnn_data),
 
         // Mux output
         .o_wb_ack(o_wb_ack),
@@ -391,10 +409,31 @@ module wb_subsystem (
 	.o_irq(esp_irq)
     );
 
+    // ------------------------------------------------------------
+    // MobileNet CNN accelerator (Device 5).  RTL, weight ROM and generated
+    // .mem/.vh files are in the Verilog-MobileNet submodule.
+    // ------------------------------------------------------------
+    wb_cnn u_cnn (
+	.i_clk(i_clk),
+	.i_reset(sysrst),
+
+	.i_wb_cyc(o_cnn_cyc),
+	.i_wb_stb(o_cnn_stb),
+	.i_wb_we(o_cnn_we),
+	.i_wb_addr(o_cnn_addr),
+	.i_wb_data(o_cnn_data),
+	.i_wb_sel(o_cnn_sel),
+	.o_wb_ack(i_cnn_ack),
+	.o_wb_data(i_cnn_data),
+
+	.o_irq(cnn_irq)
+    );
+
     // IRQs
     assign o_irq0 = boardio_irq;
     assign o_irq1 = lcd_irq;
     assign o_irq2 = esp_irq;
+    assign o_irq3 = cnn_irq;
 
 endmodule: wb_subsystem
 
