@@ -1,7 +1,7 @@
 {
   "design": {
     "design_info": {
-      "boundary_crc": "0x92E4EDF1E49BD682",
+      "boundary_crc": "0xE9767B3D97244252",
       "device": "xc7a100tcsg324-1",
       "gen_directory": "../../../../final_project.gen/sources_1/bd/mbc_wb_embsys",
       "name": "mbc_wb_embsys",
@@ -193,6 +193,11 @@
         "direction": "O"
       },
       "wb_irq2": {
+        "direction": "I",
+        "left": "0",
+        "right": "0"
+      },
+      "wb_irq3": {
         "direction": "I",
         "left": "0",
         "right": "0"
@@ -678,6 +683,9 @@
         "parameters": {
           "C_HAS_FAST": {
             "value": "1"
+          },
+          "C_KIND_OF_INTR": {
+            "value": "0xFFFFFFBC"
           }
         },
         "interface_ports": {
@@ -724,8 +732,13 @@
             "value_src": "propagated",
             "value_mode": "auto"
           },
+          "IN6_WIDTH": {
+            "value": "1",
+            "value_src": "propagated",
+            "value_mode": "auto"
+          },
           "NUM_PORTS": {
-            "value": "6"
+            "value": "7"
           }
         }
       },
@@ -943,6 +956,12 @@
         "ports": [
           "wb_irq2",
           "microblaze_0_xlconcat/In5"
+        ]
+      },
+      "In6_0_1": {
+        "ports": [
+          "wb_irq3",
+          "microblaze_0_xlconcat/In6"
         ]
       },
       "axi_timer_0_interrupt": {
