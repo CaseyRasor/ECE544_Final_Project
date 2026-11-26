@@ -39,6 +39,7 @@ module wb_subsystem (
     i_wb_data,
     i_wb_sel,
     o_wb_ack,
+    o_wb_stall,
     o_wb_data,
     
     // (Optional) interrupt outputs
@@ -92,6 +93,7 @@ module wb_subsystem (
     input  logic [31:0]  i_wb_data;
     input  logic [3:0]   i_wb_sel;  
     output logic         o_wb_ack;
+    output logic         o_wb_stall;	// backpressure to the bridge (see wb_mux.sv)
     output logic [31:0]  o_wb_data;
 
     // (Optional) interrupt outputs
@@ -249,6 +251,7 @@ module wb_subsystem (
 
         // Mux output
         .o_wb_ack(o_wb_ack),
+        .o_wb_stall(o_wb_stall),
         .o_wb_data(o_wb_data)
     );
 

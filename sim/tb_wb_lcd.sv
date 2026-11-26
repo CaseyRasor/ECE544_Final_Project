@@ -20,7 +20,7 @@ module tb_wb_lcd;
 
     logic cyc=0, stb=0, we=0;
     logic [31:0] addr=0, wdata=0, rdata;
-    logic ack;
+    logic ack, stall;
     logic [3:0] sel = 4'hF;
 
     logic sclk, mosi, cs_n, dc, rst_n, bl;
@@ -31,6 +31,7 @@ module tb_wb_lcd;
         .i_clk(clk), .i_reset(rst),
         .i_wb_cyc(cyc), .i_wb_stb(stb), .i_wb_we(we), .i_wb_addr(addr),
         .i_wb_data(wdata), .i_wb_sel(sel), .o_wb_ack(ack), .o_wb_data(rdata),
+        .o_wb_stall(stall),
         .o_irq0(irq0), .o_irq1(irq1), .o_irq2(irq2),
         .btns('0), .sw('0), .leds(), .rgb1RGB(), .rgb2RGB(),
         .AN(), .DP(), .Digits_Bits(),
@@ -42,6 +43,7 @@ module tb_wb_lcd;
 
     // ---------------- Wishbone master tasks ----------------
     int max_ack_wait = 0;
+    int errors = 0;
     task automatic wb_xfer(input logic w, input logic [7:0] off, input logic [31:0] d,
                            output logic [31:0] q);
         wb_xfer_abs(w, LCD_BASE + off, d, q);
@@ -65,6 +67,34 @@ module tb_wb_lcd;
         wb_xfer(0, off, 0, q);
     endtask
 
+    // The real axlite2wbsp bridge can move its address on to the next request
+    // before the slave ACKs.  The mux must keep routing the first request (LCD
+    // ID read, region 3) to completion, hold STALL meanwhile, and accept the
+    // queued request (free region 6 -> wb_err) only after STALL falls.
+    task automatic check_delayed_route();
+        int timeout;
+        @(negedge clk); cyc = 1; stb = 1; we = 0; addr = LCD_BASE + R_ID;
+        @(negedge clk); addr = 32'h0006_0000;		// master advances early
+        if (!stall) begin $error("no STALL while the LCD read is pending"); errors++; end
+        timeout = 0;
+        while (!ack && timeout < 16) begin @(negedge clk); timeout++; end
+        if (!ack || rdata !== 32'h37373936) begin
+            $error("pending LCD read lost when the address advanced: ack=%b %h", ack, rdata); errors++;
+        end
+        @(negedge clk);					// first request retires
+        if (stall) begin $error("STALL did not clear after ACK"); errors++; end
+        @(negedge clk); stb = 0;			// queued request accepted
+        timeout = 0;
+        while (!ack && timeout < 16) begin @(negedge clk); timeout++; end
+        if (!ack || rdata !== 32'hDEAD_BEEF) begin
+            $error("queued free-region request lost: ack=%b %h", ack, rdata); errors++;
+        end
+        @(negedge clk); cyc = 0;
+        @(negedge clk);
+        if (stall) begin $error("STALL high with the bus idle"); errors++; end
+        $display("[%0t] delayed-ACK / STALL routing test done", $time);
+    endtask
+
     // ---------------- SPI monitor ----------------
     // captured bytes: {dc, byte}
     logic [8:0] got [$];
@@ -81,7 +111,6 @@ module tb_wb_lcd;
     // DC must not change while SCLK is high
     always @(dc) if (sclk && !cs_n) $error("DC changed while SCLK high");
 
-    int errors = 0;
     task automatic expect_bytes(input logic [8:0] exp [$]);
         if (got.size() != exp.size()) begin
             $error("byte count: got %0d expected %0d", got.size(), exp.size()); errors++;
@@ -107,6 +136,8 @@ module tb_wb_lcd;
         repeat (10) @(posedge clk);
         rst = 0;
         repeat (10) @(posedge clk);
+
+        check_delayed_route();
 
         // ---- ID / reset values ----
         rd(R_ID, q);      if (q !== 32'h37373936) begin $error("ID %h", q); errors++; end
