@@ -19,16 +19,51 @@
  *   CNN TEST PASSED   or   CNN TEST FAILED code=<n> (<reason>)
  * cnn_test_report keeps the same layout as the original test so the XSDB
  * board script can still read it.
+ *
+ * LCD (ST7796S, landscape 480 x 320, the orientation the ESP+LCD app uses):
+ *     y  0.. 63           status: "Classifying..." / "Classified as <class>", "in <t> ms"
+ *     x 112..367, y 64..  the 64x64 input image, scaled 4x to 256 x 256
+ *     x   0..111          mode and image number
+ *     x 368..479          the four scores and PASS / FAIL
+ * "Classifying..." is held for LCD_PREVIEW_MS before the CNN starts so it can
+ * be read; the reported time is the CNN's own cycle count (100 MHz clock), so
+ * the hold does not affect it.  Each result stays up for LCD_RESULT_MS.
+ * The test still runs (console only) if the LCD is not found.
+ *
+ * Sources: test_mbwb_cnn_freertos.c, MBWB_LCD.c, MBWB_LCD_font.c
  */
+#include <string.h>
 #include "FreeRTOS.h"
 #include "task.h"
 #include "MBWB_CNN.h"
+#include "MBWB_LCD.h"
 #include "xil_printf.h"
 #include "xstatus.h"
 #include "cnn_test_images.h"
 
 #define CNN_ID_VALUE        0x434E4E33U
 #define CNN_EXPECTED_CYCLES 17938797U	/* per image at the fixed profile */
+#define CNN_CLOCK_HZ        100000000U	/* Wishbone/CNN clock */
+
+#define LCD_PREVIEW_MS      1000U	/* "Classifying..." hold before START */
+#define LCD_RESULT_MS       3000U	/* how long each result stays up */
+#define LCD_ROTATION        MBWB_LCD_ROTATION_LANDSCAPE_FLIPPED	/* as test_mbwb_espspi_lcd.c */
+#define LCD_W               480
+#define LCD_H               320
+#define LCD_IMG_SCALE       4U		/* 64 x 64 -> 256 x 256 */
+#define LCD_IMG_SIZE        (64U * LCD_IMG_SCALE)
+#define LCD_STATUS_H        64		/* two scale-2 text lines */
+#define LCD_IMG_X           ((LCD_W - (s32)LCD_IMG_SIZE) / 2)	/* 112 */
+#define LCD_IMG_Y           LCD_STATUS_H
+#define LCD_SIDE_W          LCD_IMG_X	/* left and right panels, 112 px */
+#define LCD_RIGHT_X         (LCD_IMG_X + (s32)LCD_IMG_SIZE)
+
+#define LCD_BG              MBWB_LCD_BLACK
+#define LCD_BAR_BG          MBWB_LCD_NAVY
+#define LCD_TEXT            MBWB_LCD_WHITE
+#define LCD_BUSY            MBWB_LCD_YELLOW
+#define LCD_GOOD            MBWB_LCD_GREEN
+#define LCD_BAD             MBWB_LCD_RED
 
 static const char *const class_names[4] = { "bird", "cat", "dog", "horse" };
 
@@ -46,6 +81,147 @@ volatile CnnTestReport cnn_test_report;
 
 static TaskHandle_t cnn_task_handle;
 static volatile u32 irq_causes, irq_count;
+static bool lcd_ok;
+
+/* ---------------- small string helpers (avoid pulling in snprintf) ---------------- */
+
+typedef struct { char buf[48]; u32 n; } Str;
+
+static void s_reset(Str *s) { s->n = 0; s->buf[0] = '\0'; }
+static void s_str(Str *s, const char *t)
+{
+    while (*t && s->n < sizeof(s->buf) - 1) s->buf[s->n++] = *t++;
+    s->buf[s->n] = '\0';
+}
+static void s_uint(Str *s, u32 v)
+{
+    char tmp[11]; int i = 0;
+    do { tmp[i++] = (char)('0' + v % 10U); v /= 10U; } while (v);
+    while (i && s->n < sizeof(s->buf) - 1) s->buf[s->n++] = tmp[--i];
+    s->buf[s->n] = '\0';
+}
+static void s_int(Str *s, s32 v)
+{
+    if (v < 0) { s_str(s, "-"); s_uint(s, (u32)(-v)); } else s_uint(s, (u32)v);
+}
+
+/* ---------------- LCD drawing ---------------- */
+
+/* Text centered in a box; the box is cleared first. */
+static void lcd_box(s32 x, s32 y, s32 w, s32 h, const char *text, u16 fg, u16 bg, u32 scale)
+{
+    s32 tw = (s32)(MBWB_LCD_FONT_WIDTH * scale) * (s32)strlen(text);
+    s32 th = (s32)(MBWB_LCD_FONT_HEIGHT * scale);
+    MBWB_LCD_fillRect(x, y, w, h, bg);
+    MBWB_LCD_drawString(x + (w - tw) / 2, y + (h - th) / 2, text, fg, bg, scale);
+}
+
+/* One or two centered scale-2 lines in the status band across the top. */
+static void lcd_status(const char *line1, const char *line2, u16 fg)
+{
+    if (line2 == NULL || *line2 == '\0') {
+        lcd_box(0, 0, LCD_W, LCD_STATUS_H, line1, fg, LCD_BG, 2U);
+        return;
+    }
+    lcd_box(0, 0, LCD_W, LCD_STATUS_H / 2, line1, fg, LCD_BG, 2U);
+    lcd_box(0, LCD_STATUS_H / 2, LCD_W, LCD_STATUS_H / 2, line2, fg, LCD_BG, 2U);
+}
+
+/* Draw a 64x64 RGB888 image scaled LCD_IMG_SCALE x as one window. */
+static void lcd_image(const u8 *rgb)
+{
+    static u16 line[LCD_IMG_SIZE];
+    MBWB_LCD_setWindow((u32)LCD_IMG_X, (u32)LCD_IMG_Y,
+                       (u32)LCD_IMG_X + LCD_IMG_SIZE - 1U, (u32)LCD_IMG_Y + LCD_IMG_SIZE - 1U);
+    for (u32 y = 0; y < 64U; y++) {
+        for (u32 x = 0; x < 64U; x++) {
+            const u8 *p = &rgb[(y * 64U + x) * 3U];
+            u16 c = (u16)(((p[0] >> 3) << 11) | ((p[1] >> 2) << 5) | (p[2] >> 3));
+            for (u32 k = 0; k < LCD_IMG_SCALE; k++) line[x * LCD_IMG_SCALE + k] = c;
+        }
+        for (u32 k = 0; k < LCD_IMG_SCALE; k++) MBWB_LCD_writePixels(line, LCD_IMG_SIZE);
+    }
+}
+
+static void lcd_show_frame(u32 mode, u32 frame)
+{
+    Str t;
+    if (!lcd_ok) return;
+    /* left panel: mode and image number */
+    MBWB_LCD_fillRect(0, LCD_IMG_Y, LCD_SIDE_W, LCD_H - LCD_IMG_Y, LCD_BG);
+    lcd_box(0, LCD_IMG_Y + 16, LCD_SIDE_W, 24, mode ? "Interrupt" : "Polling", LCD_TEXT, LCD_BG, 1U);
+    s_reset(&t); s_str(&t, "image "); s_uint(&t, frame + 1U);
+    s_str(&t, " of "); s_uint(&t, CNN_TEST_IMAGE_COUNT);
+    lcd_box(0, LCD_IMG_Y + 40, LCD_SIDE_W, 24, t.buf, LCD_TEXT, LCD_BG, 1U);
+    /* right panel cleared until the result is known */
+    MBWB_LCD_fillRect(LCD_RIGHT_X, LCD_IMG_Y, LCD_SIDE_W, LCD_H - LCD_IMG_Y, LCD_BG);
+    lcd_image(cnn_test_images[frame]);
+    lcd_status("Classifying...", NULL, LCD_BUSY);
+}
+
+static void lcd_show_result(u32 frame, u32 result, volatile CnnCaseResult *out)
+{
+    Str l1, l2;
+    u32 winner = 0;
+    if (!lcd_ok) return;
+    for (u32 i = 1; i < 4; i++)
+        if (cnn_test_scores[frame][i] > cnn_test_scores[frame][winner]) winner = i;
+
+    if (result == 0 || result >= 23) {		/* the CNN produced scores */
+        u32 tenths = (out->cycles + (CNN_CLOCK_HZ / 20000U)) / (CNN_CLOCK_HZ / 10000U);
+        s_reset(&l1); s_str(&l1, "Classified as "); s_str(&l1, class_names[out->class_id & 3U]);
+        s_reset(&l2); s_str(&l2, "in "); s_uint(&l2, tenths / 10U); s_str(&l2, ".");
+        s_uint(&l2, tenths % 10U); s_str(&l2, " ms");
+        lcd_status(l1.buf, l2.buf, result ? LCD_BAD : LCD_GOOD);
+
+        /* right panel: one score per line, the winner highlighted */
+        for (u32 i = 0; i < 4; i++) {
+            s_reset(&l1); s_str(&l1, class_names[i]);
+            while (l1.n < 6U) s_str(&l1, " ");
+            if (out->scores[i] >= 0) s_str(&l1, " ");
+            s_int(&l1, out->scores[i]);
+            lcd_box(LCD_RIGHT_X, LCD_IMG_Y + 16 + (s32)i * 24, LCD_SIDE_W, 24, l1.buf,
+                    i == (out->class_id & 3U) ? LCD_GOOD : LCD_TEXT, LCD_BG, 1U);
+        }
+    } else {
+        lcd_status("Classification", "failed", LCD_BAD);
+    }
+    lcd_box(LCD_RIGHT_X, LCD_IMG_Y + 128, LCD_SIDE_W, 40, result ? "FAIL" : "PASS",
+            result ? LCD_BAD : LCD_GOOD, LCD_BG, 2U);
+    if (result) {
+        s_reset(&l2); s_str(&l2, "expected "); s_str(&l2, class_names[winner]);
+        lcd_box(LCD_RIGHT_X, LCD_IMG_Y + 168, LCD_SIDE_W, 24, l2.buf, LCD_BAD, LCD_BG, 1U);
+    }
+}
+
+static void lcd_show_summary(u32 result)
+{
+    Str t;
+    if (!lcd_ok) return;
+    MBWB_LCD_fillScreen(LCD_BG);
+    lcd_box(0, 0, LCD_W, 24, "MobileNet CNN board test", LCD_TEXT, LCD_BAR_BG, 1U);
+    if (result == 0) {
+        lcd_box(0, 112, LCD_W, 64, "TEST PASSED", LCD_GOOD, LCD_BG, 3U);
+        s_reset(&t); s_uint(&t, 2U * CNN_TEST_IMAGE_COUNT); s_str(&t, " of ");
+        s_uint(&t, 2U * CNN_TEST_IMAGE_COUNT); s_str(&t, " classifications correct");
+        lcd_box(0, 184, LCD_W, 32, t.buf, LCD_TEXT, LCD_BG, 1U);
+    } else {
+        s_reset(&t); s_str(&t, "code "); s_uint(&t, result);
+        lcd_box(0, 96, LCD_W, 64, "TEST FAILED", LCD_BAD, LCD_BG, 3U);
+        lcd_box(0, 168, LCD_W, 40, t.buf, LCD_TEXT, LCD_BG, 2U);
+        lcd_box(0, 216, LCD_W, 32, "see the serial console", LCD_TEXT, LCD_BG, 1U);
+    }
+}
+
+static void lcd_start(void)
+{
+    lcd_ok = (MBWB_LCD_initialize(MBWB_LCD_BASEADDR) == XST_SUCCESS);
+    xil_printf("LCD         %s\r\n", lcd_ok ? "ok" : "not found - console only");
+    if (!lcd_ok) return;
+    MBWB_LCD_setRotation(LCD_ROTATION);
+    MBWB_LCD_fillScreen(LCD_BG);
+    lcd_status("Checking CNN...", NULL, LCD_BUSY);
+}
 
 static const char *reason(u32 code)
 {
@@ -172,11 +348,15 @@ static u32 self_test(void)
         xil_printf("%s mode:\r\n", mode ? "Interrupt" : "Polling");
         for (u32 frame = 0; frame < CNN_TEST_IMAGE_COUNT; frame++) {
             volatile CnnCaseResult *out = &cnn_test_report.cases[mode*CNN_TEST_IMAGE_COUNT + frame];
+            lcd_show_frame(mode, frame);
+            if (lcd_ok) vTaskDelay(pdMS_TO_TICKS(LCD_PREVIEW_MS));
             u32 result = load_image(frame);
             if (!result) result = infer(mode, frame, out);
             out->result = result;
             cnn_test_report.case_count++;
             print_case(mode, frame, result, out);
+            lcd_show_result(frame, result, out);
+            if (lcd_ok) vTaskDelay(pdMS_TO_TICKS(LCD_RESULT_MS));	/* also for a failure */
             if (result) return result;
         }
     }
@@ -192,6 +372,7 @@ static void cnn_task(void *unused)
     xil_printf("\r\n=== MobileNet CNN board test (%lu images, polling + interrupt) ===\r\n",
         (unsigned long)CNN_TEST_IMAGE_COUNT);
     cnn_test_report.magic = 0x434e5433U;
+    lcd_start();
     cnn_test_report.result = self_test();
     MBWB_CNN_Write(CNN_IRQ_ENABLE, 0);
     cnn_test_report.irq_count = irq_count;
@@ -202,6 +383,7 @@ static void cnn_task(void *unused)
     else
         xil_printf("CNN TEST FAILED code=%lu (%s)\r\n",
             (unsigned long)cnn_test_report.result, reason(cnn_test_report.result));
+    lcd_show_summary(cnn_test_report.result);
     vTaskSuspend(0);
     for (;;) vTaskDelay(1);
 }
