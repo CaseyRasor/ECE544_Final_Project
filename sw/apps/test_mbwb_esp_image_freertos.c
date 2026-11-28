@@ -28,15 +28,25 @@
  * ESP32 waits for RX_FREE.
  *
  * CNN input: while the rows stream past, every 5x5 block of the 320x320
- * image is averaged into one pixel of a 64x64 RGB888 image (320 / 64 = 5),
- * which is loaded into the CNN after the last row.  (Box average; the model
- * was trained on PIL-bilinear resizes, so this is a choice to revisit.)
+ * image is averaged into one pixel of a 64x64 RGB888 image (320 / 64 = 5).
+ * Each finished 64-pixel row (every 5th image row) is written into the CNN
+ * immediately, so the CNN is fully loaded when the last image row has been
+ * drawn and START follows at once.  The CNN itself needs the whole image
+ * before it can start.  (Box average; the model was trained on PIL-bilinear
+ * resizes, so this is a choice to revisit.)
+ *
+ * While the CNN runs, the CPU draws "Classifying..." and prints the receive
+ * report, so that work overlaps inference.
  *
  * Timing: counter 1 of AXI timer 0 runs free at 100 MHz as a stopwatch
- * (counter 0 of each timer belongs to the BSP, see SW_BASE).  The time shown is from STATUS_IMAGE being set
- * (the FPGA is ready and the ESP32 starts sending) to the CNN's done
- * interrupt, i.e. receive + display + downscale + CNN load + inference.
- * The console also prints the parts and the CNN's own cycle count.
+ * (counter 0 of each timer belongs to the BSP, see SW_BASE).  The CNN's done
+ * interrupt reads it in the ISR, so overlapped work cannot inflate the CNN
+ * time.  Shown on the LCD and sent to the ESP32: "classified in" = from
+ * STATUS_IMAGE (the ESP32 starts sending) to the CNN's done interrupt
+ * = receive + start + CNN.  The console accounts for the rest: the receive
+ * breakdown (including the row-by-row CNN load), what ran during the CNN,
+ * how long the CPU was still busy after it finished, the result drawing, and
+ * when the result was on screen.
  *
  * LCD (landscape 480 x 320):
  *     x   0.. 79   image number and expected class
@@ -55,6 +65,7 @@
 #include "MBWB_ESPSPI.h"
 #include "MBWB_HW.h"
 #include "MBWB_LCD.h"
+#include "xil_cache.h"
 #include "xil_io.h"
 #include "xil_printf.h"
 #include "xparameters.h"
@@ -271,6 +282,21 @@ static void lcd_right_result(const char *verdict, u16 color, u32 rx_ms10, u32 cn
     }
 }
 
+/* ---------------- receive timing breakdown (stopwatch counts) ---------------- */
+
+/*
+ * Where the receive time goes, per image:
+ *   wait  polls of the link that found its RX FIFO empty (waiting for the ESP32)
+ *   fifo  polls that copied bytes out of the RX FIFO (Wishbone reads)
+ *   crc   CRC-32 of each row
+ *   swap  byte pairs -> RGB565 pixels
+ *   lcd   pixel writes to the LCD FIFO (stalls when the LCD's SPI can't keep up)
+ *   down  5x5 block sums for the CNN input
+ *   load  writing each finished 64-pixel CNN row into the CNN (every 5th row)
+ */
+typedef struct { u32 wait, fifo, crc, swap, lcd, down, load; } RxTiming;
+static RxTiming rx_t;
+
 /* ---------------- link helpers ---------------- */
 
 /* Read exactly len bytes; false if nothing arrives for IMAGE_TIMEOUT_MS. */
@@ -280,17 +306,40 @@ static bool read_exact(u8 *buf, u32 len, u32 *got_total)
     TickType_t last = xTaskGetTickCount();
 
     while (got < len) {
+        u32 t0 = stopwatch_now();
         u32 n = MBWB_ESPSPI_read(&buf[got], len - got);
         if (n != 0U) {
             got += n;
             *got_total += n;
             last = xTaskGetTickCount();
+            rx_t.fifo += stopwatch_now() - t0;
             continue;
         }
         if ((xTaskGetTickCount() - last) > pdMS_TO_TICKS(IMAGE_TIMEOUT_MS)) return false;
         taskYIELD();        /* keep polling; the data is normally microseconds away */
+        rx_t.wait += stopwatch_now() - t0;
     }
     return true;
+}
+
+/* "[img n] receive 642.1 ms = wait .. + fifo .. + crc .. + swap .. + lcd .. + down .. + other .." */
+static void print_rx_timing(u32 index, u32 total)
+{
+    const u32 parts[7] = { rx_t.wait, rx_t.fifo, rx_t.crc, rx_t.swap, rx_t.lcd, rx_t.down, rx_t.load };
+    static const char *const names[7] = { "SPI wait", "FIFO read", "CRC", "swap", "LCD", "downscale",
+                                          "CNN load" };
+    u32 sum = 0;
+    Str s;
+
+    s_reset(&s); s_ms10(&s, to_ms10(0U, total));
+    xil_printf("[img %lu] receive %s ms =", (unsigned long)index, s.buf);
+    for (u32 i = 0; i < 7U; i++) {
+        sum += parts[i];
+        s_reset(&s); s_ms10(&s, to_ms10(0U, parts[i]));
+        xil_printf("%s %s %s", (i == 0U) ? "" : " +", names[i], s.buf);
+    }
+    s_reset(&s); s_ms10(&s, to_ms10(0U, (total > sum) ? total - sum : 0U));
+    xil_printf(" + other %s ms\r\n", s.buf);
 }
 
 static void reply(const char *text)
@@ -300,11 +349,15 @@ static void reply(const char *text)
 
 /* ---------------- CNN ---------------- */
 
+/* Stopwatch reading taken in the ISR: the moment the CNN reports done. */
+static volatile u32 t_irq;
+
 /* Level-sensitive IRQ: clear the cause in the CNN before returning. */
 static void cnn_isr(void *unused)
 {
     BaseType_t wake = pdFALSE;
     (void)unused;
+    t_irq = stopwatch_now();
     irq_causes = MBWB_CNN_Read(CNN_IRQ_STATUS);
     MBWB_CNN_Write(CNN_IRQ_STATUS, irq_causes);
     vTaskNotifyGiveFromISR(image_task_handle, &wake);
@@ -353,6 +406,24 @@ static void downscale_row(u32 row)
     }
 }
 
+/*
+ * Write CNN input row `by` (64 pixels x RGB = 48 words) into the CNN's image
+ * RAM.  wb_cnn only accepts START after 12,288 bytes were written as full
+ * words in ascending order from offset 0, which is exactly what rows 0..63 in
+ * order give.  (An ABORT before the first row resets that count, see
+ * receive_image.)
+ */
+static void cnn_load_row(u32 by)
+{
+    const u32 words = CNN_W * 3U / 4U;                       /* 48 */
+    const u8 *src = &cnn_img[by * CNN_W * 3U];
+    u32 off = CNN_IMAGE + by * CNN_W * 3U;
+
+    for (u32 i = 0; i < words; i++, src += 4, off += 4U) {
+        MBWB_CNN_Write(off, MBWB_CNN_Pack(src));
+    }
+}
+
 /* ---------------- one image ---------------- */
 
 static void receive_image(u32 index, u32 label)
@@ -376,6 +447,10 @@ static void receive_image(u32 index, u32 label)
     memset(acc_r, 0, sizeof(acc_r));
     memset(acc_g, 0, sizeof(acc_g));
     memset(acc_b, 0, sizeof(acc_b));
+    memset(&rx_t, 0, sizeof(rx_t));
+    /* ABORT (harmless when idle) clears the CNN's loaded-bytes count, so a
+     * previous partial load cannot block this image's START. */
+    if (cnn_ok) MBWB_CNN_Write(CNN_COMMAND, 2U);
 
     /* Stopwatch starts as the FPGA tells the ESP32 to send the image. */
     stopwatch_init();
@@ -387,16 +462,30 @@ static void receive_image(u32 index, u32 label)
             ok = false;
             break;
         }
+        u32 ta = stopwatch_now();
         crc = crc_update(crc, row_bytes, IMG_ROW_BYTES);
+        u32 tb = stopwatch_now();
         for (u32 x = 0; x < IMG_W; x++) {
             row_px[x] = (u16)((row_bytes[2U * x] << 8) | row_bytes[2U * x + 1U]);
         }
+        u32 tc = stopwatch_now();
         if (lcd_ok) MBWB_LCD_writePixels(row_px, IMG_W);
+        u32 td = stopwatch_now();
         downscale_row(row);
+        u32 te = stopwatch_now();
+        /* Every 5th image row completes a CNN row: send it to the CNN now,
+         * while the rest of the image is still arriving and being drawn. */
+        if (cnn_ok && (row % CNN_BLOCK) == CNN_BLOCK - 1U) cnn_load_row(row / CNN_BLOCK);
+        u32 tf = stopwatch_now();
+        rx_t.crc  += tb - ta;
+        rx_t.swap += tc - tb;
+        rx_t.lcd  += td - tc;
+        rx_t.down += te - td;
+        rx_t.load += tf - te;
     }
 
-    MBWB_ESPSPI_setUserStatus(STATUS_READY);
     u32 t_rx = stopwatch_now();
+    MBWB_ESPSPI_setUserStatus(STATUS_READY);
 
     if (!ok) {
         /* Partial rows were not CRC'd; report what arrived and drop any stragglers. */
@@ -419,35 +508,42 @@ static void receive_image(u32 index, u32 label)
     s_str(&s, "\r\n");
     reply(s.buf);
 
+    /* ---- START the CNN at once: its input was loaded row by row above ---- */
+    bool classify = ok && cnn_ok;
+    u32 t_cnn = t_rx;
+    if (classify) {
+        MBWB_CNN_Write(CNN_IRQ_STATUS, 3U);
+        (void)ulTaskNotifyTake(pdTRUE, 0);
+        irq_causes = 0U;
+        MBWB_CNN_Write(CNN_IRQ_ENABLE, 3U);
+        t_cnn = stopwatch_now();
+        MBWB_CNN_Write(CNN_COMMAND, 1U);                    /* START */
+    }
+
+    /* ---- while the CNN runs: status drawing and console output ---- */
+    u32 t_ov0 = stopwatch_now();
+    if (classify) {
+        lcd_bar("Classifying...", LCD_BUSY, NULL);
+        lcd_right_state("CNN...", LCD_BUSY);
+    }
+    u32 t_ov1 = stopwatch_now();
     s_reset(&s); s_ms10(&s, to_ms10(t_start, t_rx));
     xil_printf("[img %lu] %lu bytes in %s ms, crc32=%08x%s%s\r\n", (unsigned long)index,
                (unsigned long)got, s.buf, (unsigned)crc,
                ok ? "" : " - INCOMPLETE",
                (errors & MBWB_ESPSPI_ERR_OVERRUN) ? " (RX overrun)" : "");
+    print_rx_timing(index, t_rx - t_start);
+    u32 t_ov2 = stopwatch_now();
 
-    if (!ok || !cnn_ok) {
+    if (!classify) {
         lcd_right_state(ok ? "no CNN" : "FAILED", ok ? LCD_BUSY : LCD_BAD);
         vTaskDelay(pdMS_TO_TICKS(IMAGE_HOLD_MS));
         return;
     }
 
-    /* ---- classify ---- */
-    for (u32 i = 0; i < CNN_INPUT_BYTES / 4U; i++) {
-        MBWB_CNN_Write(CNN_IMAGE + i * 4U, MBWB_CNN_Pack(&cnn_img[i * 4U]));
-    }
-
-    MBWB_CNN_Write(CNN_IRQ_STATUS, 3U);
-    (void)ulTaskNotifyTake(pdTRUE, 0);
-    irq_causes = 0U;
-    MBWB_CNN_Write(CNN_IRQ_ENABLE, 3U);
-    u32 t_cnn = stopwatch_now();
-    MBWB_CNN_Write(CNN_COMMAND, 1U);                        /* START */
-
-    lcd_bar("Classifying...", LCD_BUSY, NULL);              /* drawn while the CNN runs */
-    lcd_right_state("CNN...", LCD_BUSY);
-
+    /* ---- CNN result: the stopwatch stopped in the ISR (t_irq) ---- */
     bool done = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(CNN_TIMEOUT_MS)) != 0U;
-    u32 t_done = stopwatch_now();                            /* stopwatch stops here */
+    u32 t_wake = stopwatch_now();
     MBWB_CNN_Write(CNN_IRQ_ENABLE, 0U);
 
     if (!done || (irq_causes & 2U) != 0U) {
@@ -460,12 +556,14 @@ static void receive_image(u32 index, u32 label)
         vTaskDelay(pdMS_TO_TICKS(IMAGE_HOLD_MS));
         return;
     }
+    u32 t_done = t_irq;
 
     u32 cls    = MBWB_CNN_Read(CNN_CLASS) & 3U;
     u32 cycles = MBWB_CNN_Read(CNN_CYCLES);
     s32 scores[4];
     for (u32 i = 0; i < 4U; i++) scores[i] = (s32)MBWB_CNN_Read(CNN_LOGITS + i * 4U);
 
+    /* classified = receive + start + CNN (all from the same stopwatch) */
     u32 total10 = to_ms10(t_start, t_done);
     u32 rx10    = to_ms10(t_start, t_rx);
     u32 cnn10   = to_ms10(t_cnn, t_done);
@@ -478,6 +576,7 @@ static void receive_image(u32 index, u32 label)
     s_reset(&l2); s_str(&l2, "in "); s_ms10(&l2, total10); s_str(&l2, " ms");
     lcd_bar(l1.buf, color, l2.buf);
     lcd_right_result(verdict, color, rx10, cnn10, scores);
+    u32 t_shown = stopwatch_now();
 
     /* "CLASS <i> <class> <ms> ms <verdict>" for the ESP32 */
     s_reset(&s);
@@ -486,17 +585,33 @@ static void receive_image(u32 index, u32 label)
     s_ms10(&s, total10); s_str(&s, " ms "); s_str(&s, verdict); s_str(&s, "\r\n");
     reply(s.buf);
 
+    /*
+     * Console timeline (every interval from the same stopwatch):
+     *   classified = receive + start + CNN                 (t_start .. t_done)
+     *   overlapped with the CNN: LCD status + console      (t_ov0 .. t_ov2)
+     *   on screen  = classified + CPU still busy + result  (t_start .. t_shown)
+     */
     Str a, b, c, d;
     s_reset(&a); s_ms10(&a, total10);
     s_reset(&b); s_ms10(&b, rx10);
     s_reset(&c); s_ms10(&c, to_ms10(t_rx, t_cnn));
     s_reset(&d); s_ms10(&d, cnn10);
-    xil_printf("[img %lu] %s (expected %s) %s: %s ms total = receive %s + load %s + CNN %s ms\r\n",
+    xil_printf("[img %lu] %s (expected %s) %s: classified in %s ms = receive %s + start %s + CNN %s ms\r\n",
                (unsigned long)index, class_names[cls], (label < 4U) ? class_names[label] : "?",
                verdict, a.buf, b.buf, c.buf, d.buf);
-    xil_printf("          scores %ld %ld %ld %ld, CNN cycles %lu\r\n",
+    s_reset(&a); s_ms10(&a, to_ms10(t_ov0, t_ov1));
+    s_reset(&b); s_ms10(&b, to_ms10(t_ov1, t_ov2));
+    s_reset(&c); s_ms10(&c, to_ms10(t_done, t_wake));
+    xil_printf("          during the CNN: LCD status %s + console %s ms (CPU still busy %s ms after it finished)\r\n",
+               a.buf, b.buf, c.buf);
+    s_reset(&a); s_ms10(&a, to_ms10(t_start, t_shown));
+    s_reset(&b); s_ms10(&b, to_ms10(t_wake, t_shown));
+    xil_printf("          result on screen at %s ms (classified + CPU busy + result drawing %s ms)\r\n",
+               a.buf, b.buf);
+    s_reset(&a); s_ms10(&a, to_ms10(0U, cycles));
+    xil_printf("          scores %ld %ld %ld %ld, CNN cycles %lu (%s ms)\r\n",
                (long)scores[0], (long)scores[1], (long)scores[2], (long)scores[3],
-               (unsigned long)cycles);
+               (unsigned long)cycles, a.buf);
 
     /* Hold: the ESP32 waits for STATUS_IMAGE, which is only set for the next image. */
     vTaskDelay(pdMS_TO_TICKS(IMAGE_HOLD_MS));
@@ -512,6 +627,16 @@ static void image_task(void *unused)
     (void)unused;
     image_task_handle = xTaskGetCurrentTaskHandle();
     xil_printf("\r\n=== ESP32 -> LCD + CNN image test ===\r\n");
+#if defined(__OPTIMIZE__)
+    xil_printf("Build       optimized (-O1 or higher)");
+#else
+    xil_printf("Build       -O0 (no optimization)");
+#endif
+#if defined(XPAR_MICROBLAZE_USE_DCACHE) && (XPAR_MICROBLAZE_USE_DCACHE != 0)
+    xil_printf(", caches on\r\n");
+#else
+    xil_printf(", no caches\r\n");
+#endif
 
     crc_init();
 
@@ -563,8 +688,29 @@ static void image_task(void *unused)
     }
 }
 
+/*
+ * Turn on the MicroBlaze caches when the hardware has them (the DDR2 build:
+ * program memory in DDR2 at 0x8800_0000, 8 KB I- and D-cache).  Nothing in the
+ * FreeRTOS BSP does this, and without it every fetch and load goes to DDR2
+ * uncached (~50x slower).  Peripherals are outside the cacheable range, so
+ * register accesses are unaffected.  On the BRAM-only build this is a no-op.
+ */
+static void caches_enable(void)
+{
+#if defined(XPAR_MICROBLAZE_USE_ICACHE) && (XPAR_MICROBLAZE_USE_ICACHE != 0)
+    Xil_ICacheInvalidate();
+    Xil_ICacheEnable();
+#endif
+#if defined(XPAR_MICROBLAZE_USE_DCACHE) && (XPAR_MICROBLAZE_USE_DCACHE != 0)
+    Xil_DCacheInvalidate();
+    Xil_DCacheEnable();
+#endif
+}
+
 int main(void)
 {
+    caches_enable();
+
     /* CNN interrupt off until the handler is installed. */
     MBWB_CNN_Write(CNN_IRQ_ENABLE, 0U);
     MBWB_CNN_Write(CNN_IRQ_STATUS, 3U);

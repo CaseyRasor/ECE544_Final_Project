@@ -143,6 +143,15 @@ set_property -dict { PACKAGE_PIN F16   IOSTANDARD LVCMOS33 }               [get_
 ## synchronizers, so there is no SCLK clock domain to time.
 set_false_path -from [get_ports { ESP_SCLK ESP_CS_N ESP_MOSI }]
 set_false_path -to   [get_ports { ESP_MISO ESP_ATTN }]
+
+## DDR2: the MIG's init_calib_complete (ui_clk, 81.25 MHz) holds the 100 MHz
+## processor reset block (rst_Clk_100M/aux_reset_in, which has its own 2-FF
+## synchronizer) until calibration is done.  It rises once after power-up and
+## never changes again, so the crossing into the 100 MHz clock is not timed.
+## (All other ui_clk <-> sysclk traffic goes through the SmartConnect, which
+## carries its own clock-crossing constraints.)
+set_false_path -from [get_cells -hierarchical -filter {NAME =~ *u_ddr_calib_top/init_calib_complete_reg*}] \
+               -to   [get_clocks -of_objects [get_pins u_clkgen/inst/mmcm_adv_inst/CLKOUT0]]
 ## The previous ESP32 UART link (hdl/esp32_uart/wb_esp.sv) used the same header:
 ##   JB4 = ESP_TXD, JB10 = ESP_RXD (PULLUP), JB3 = ESP_RTS_N, JB9 = ESP_CTS_N (PULLUP)
 ## Original JB template:

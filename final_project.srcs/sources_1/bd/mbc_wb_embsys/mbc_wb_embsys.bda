@@ -197,7 +197,7 @@
             "V3": {
                 "VT": "AC",
                 "BA": "0x00000000",
-                "HA": "0x0003FFFF",
+                "HA": "0x00007FFF",
                 "BP": "C_BASEADDR",
                 "HP": "C_HIGHADDR",
                 "MA": "Data",
@@ -215,7 +215,7 @@
             "V4": {
                 "VT": "AC",
                 "BA": "0x00000000",
-                "HA": "0x0003FFFF",
+                "HA": "0x00007FFF",
                 "BP": "C_BASEADDR",
                 "HP": "C_HIGHADDR",
                 "MA": "Instruction",
@@ -250,6 +250,24 @@
             },
             "V6": {
                 "VT": "AC",
+                "BA": "0x40000000",
+                "HA": "0x4000FFFF",
+                "BP": "C_BASEADDR",
+                "HP": "C_HIGHADDR",
+                "MA": "Instruction",
+                "MX": "/microblaze_0",
+                "MI": "M_AXI_IC",
+                "MS": "SEG_axi_gpio_0_Reg",
+                "MV": "xilinx.com:ip:microblaze:11.0",
+                "SX": "/axi_gpio_0",
+                "SI": "S_AXI",
+                "SS": "Reg",
+                "SV": "xilinx.com:ip:axi_gpio:2.0",
+                "TM": "instruction",
+                "TU": "register"
+            },
+            "V7": {
+                "VT": "AC",
                 "BA": "0x40600000",
                 "HA": "0x4060FFFF",
                 "BP": "C_BASEADDR",
@@ -266,7 +284,25 @@
                 "TM": "data",
                 "TU": "register"
             },
-            "V7": {
+            "V8": {
+                "VT": "AC",
+                "BA": "0x40600000",
+                "HA": "0x4060FFFF",
+                "BP": "C_BASEADDR",
+                "HP": "C_HIGHADDR",
+                "MA": "Instruction",
+                "MX": "/microblaze_0",
+                "MI": "M_AXI_IC",
+                "MS": "SEG_axi_uartlite_0_Reg",
+                "MV": "xilinx.com:ip:microblaze:11.0",
+                "SX": "/axi_uartlite_0",
+                "SI": "S_AXI",
+                "SS": "Reg",
+                "SV": "xilinx.com:ip:axi_uartlite:2.0",
+                "TM": "instruction",
+                "TU": "register"
+            },
+            "V9": {
                 "VT": "AC",
                 "BA": "0x41200000",
                 "HA": "0x4120FFFF",
@@ -285,7 +321,26 @@
                 "TM": "data",
                 "TU": "register"
             },
-            "V8": {
+            "V10": {
+                "VT": "AC",
+                "BA": "0x41200000",
+                "HA": "0x4120FFFF",
+                "BP": "C_BASEADDR",
+                "HP": "C_HIGHADDR",
+                "MA": "Instruction",
+                "MX": "/microblaze_0",
+                "MI": "M_AXI_IC",
+                "MS": "SEG_microblaze_0_axi_intc_Reg",
+                "MV": "xilinx.com:ip:microblaze:11.0",
+                "SX": "/microblaze_0_axi_intc",
+                "SI": "s_axi",
+                "MM": "S_AXI",
+                "SS": "Reg",
+                "SV": "xilinx.com:ip:axi_intc:4.1",
+                "TM": "instruction",
+                "TU": "register"
+            },
+            "V11": {
                 "VT": "AC",
                 "BA": "0x41400000",
                 "HA": "0x41400FFF",
@@ -303,7 +358,25 @@
                 "TM": "data",
                 "TU": "register"
             },
-            "V9": {
+            "V12": {
+                "VT": "AC",
+                "BA": "0x41400000",
+                "HA": "0x41400FFF",
+                "BP": "C_BASEADDR",
+                "HP": "C_HIGHADDR",
+                "MA": "Instruction",
+                "MX": "/microblaze_0",
+                "MI": "M_AXI_IC",
+                "MS": "SEG_mdm_1_Reg",
+                "MV": "xilinx.com:ip:microblaze:11.0",
+                "SX": "/mdm_1",
+                "SI": "S_AXI",
+                "SS": "Reg",
+                "SV": "xilinx.com:ip:mdm:3.2",
+                "TM": "instruction",
+                "TU": "register"
+            },
+            "V13": {
                 "VT": "AC",
                 "BA": "0x41C00000",
                 "HA": "0x41C0FFFF",
@@ -321,7 +394,25 @@
                 "TM": "data",
                 "TU": "register"
             },
-            "V10": {
+            "V14": {
+                "VT": "AC",
+                "BA": "0x41C00000",
+                "HA": "0x41C0FFFF",
+                "BP": "C_BASEADDR",
+                "HP": "C_HIGHADDR",
+                "MA": "Instruction",
+                "MX": "/microblaze_0",
+                "MI": "M_AXI_IC",
+                "MS": "SEG_axi_timer_0_Reg",
+                "MV": "xilinx.com:ip:microblaze:11.0",
+                "SX": "/axi_timer_0",
+                "SI": "S_AXI",
+                "SS": "Reg",
+                "SV": "xilinx.com:ip:axi_timer:2.0",
+                "TM": "instruction",
+                "TU": "register"
+            },
+            "V15": {
                 "VT": "AC",
                 "BA": "0x41C10000",
                 "HA": "0x41C1FFFF",
@@ -339,7 +430,25 @@
                 "TM": "data",
                 "TU": "register"
             },
-            "V11": {
+            "V16": {
+                "VT": "AC",
+                "BA": "0x41C10000",
+                "HA": "0x41C1FFFF",
+                "BP": "C_BASEADDR",
+                "HP": "C_HIGHADDR",
+                "MA": "Instruction",
+                "MX": "/microblaze_0",
+                "MI": "M_AXI_IC",
+                "MS": "SEG_axi_timer_1_Reg",
+                "MV": "xilinx.com:ip:microblaze:11.0",
+                "SX": "/axi_timer_1",
+                "SI": "S_AXI",
+                "SS": "Reg",
+                "SV": "xilinx.com:ip:axi_timer:2.0",
+                "TM": "instruction",
+                "TU": "register"
+            },
+            "V17": {
                 "VT": "AC",
                 "BA": "0x80000000",
                 "HA": "0x8007FFFF",
@@ -356,6 +465,62 @@
                 "SV": "user.org:user:axlite2wbsp:1.0",
                 "TM": "data",
                 "TU": "register"
+            },
+            "V18": {
+                "VT": "AC",
+                "BA": "0x80000000",
+                "HA": "0x8007FFFF",
+                "BP": "C_BASEADDR",
+                "HP": "C_HIGHADDR",
+                "MA": "Instruction",
+                "MX": "/microblaze_0",
+                "MI": "M_AXI_IC",
+                "MS": "SEG_axlite2wbsp_0_reg0",
+                "MV": "xilinx.com:ip:microblaze:11.0",
+                "SX": "/axlite2wbsp_0",
+                "SI": "s_axi",
+                "SS": "reg0",
+                "SV": "user.org:user:axlite2wbsp:1.0",
+                "TM": "instruction",
+                "TU": "register"
+            },
+            "V19": {
+                "VT": "AC",
+                "BA": "0x88000000",
+                "HA": "0x8FFFFFFF",
+                "BP": "C_BASEADDR",
+                "HP": "C_HIGHADDR",
+                "MA": "Data",
+                "MX": "/microblaze_0",
+                "MI": "M_AXI_DP",
+                "MS": "SEG_mig_7series_0_memaddr",
+                "MV": "xilinx.com:ip:microblaze:11.0",
+                "SX": "/mig_7series_0",
+                "SI": "S_AXI",
+                "MM": "memmap",
+                "SS": "memaddr",
+                "SV": "xilinx.com:ip:mig_7series:4.2",
+                "TM": "data",
+                "TU": "memory"
+            },
+            "V20": {
+                "VT": "AC",
+                "BA": "0x88000000",
+                "HA": "0x8FFFFFFF",
+                "BP": "C_BASEADDR",
+                "HP": "C_HIGHADDR",
+                "MA": "Instruction",
+                "MX": "/microblaze_0",
+                "MI": "M_AXI_IC",
+                "MS": "SEG_mig_7series_0_memaddr",
+                "MV": "xilinx.com:ip:microblaze:11.0",
+                "SX": "/mig_7series_0",
+                "SI": "S_AXI",
+                "MM": "memmap",
+                "SS": "memaddr",
+                "SV": "xilinx.com:ip:mig_7series:4.2",
+                "TM": "instruction",
+                "TU": "memory"
             }
         },
         "edges": [
@@ -409,6 +574,51 @@
             },
             {
                 "src": "V11",
+                "trg": "V2",
+                "EH": "2"
+            },
+            {
+                "src": "V12",
+                "trg": "V2",
+                "EH": "2"
+            },
+            {
+                "src": "V13",
+                "trg": "V2",
+                "EH": "2"
+            },
+            {
+                "src": "V14",
+                "trg": "V2",
+                "EH": "2"
+            },
+            {
+                "src": "V15",
+                "trg": "V2",
+                "EH": "2"
+            },
+            {
+                "src": "V16",
+                "trg": "V2",
+                "EH": "2"
+            },
+            {
+                "src": "V17",
+                "trg": "V2",
+                "EH": "2"
+            },
+            {
+                "src": "V18",
+                "trg": "V2",
+                "EH": "2"
+            },
+            {
+                "src": "V19",
+                "trg": "V2",
+                "EH": "2"
+            },
+            {
+                "src": "V20",
                 "trg": "V2",
                 "EH": "2"
             }

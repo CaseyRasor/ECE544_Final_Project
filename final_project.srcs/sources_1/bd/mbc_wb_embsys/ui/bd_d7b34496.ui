@@ -1,84 +1,98 @@
 {
    "ActiveEmotionalView":"Default View",
-   "Default View_ScaleFactor":"0.83647",
-   "Default View_TopLeft":"-190,-2",
+   "Default View_ScaleFactor":"0.482058",
+   "Default View_TopLeft":"-772,2",
    "ExpandedHierarchyInLayout":"",
    "guistr":"# # String gsaved with Nlview 7.8.0 2024-04-26 e1825d835c VDI=44 GEI=38 GUI=JA:24.0
 #  -string -flagsOSRD
-preplace port usb_uart -pg 1 -lvl 6 -x 1860 -y 860 -defaultsOSRD
-preplace port GPIO_0 -pg 1 -lvl 6 -x 1860 -y 290 -defaultsOSRD
-preplace port GPIO2_0 -pg 1 -lvl 6 -x 1860 -y 320 -defaultsOSRD
-preplace port port-id_sysclk -pg 1 -lvl 0 -x -20 -y 230 -defaultsOSRD
-preplace port port-id_sysreset_n -pg 1 -lvl 0 -x -20 -y 310 -defaultsOSRD
-preplace port port-id_m_wb_ack_0 -pg 1 -lvl 0 -x -20 -y 110 -defaultsOSRD
-preplace port port-id_m_wb_cyc_0 -pg 1 -lvl 6 -x 1860 -y 60 -defaultsOSRD
-preplace port port-id_m_wb_err_0 -pg 1 -lvl 0 -x -20 -y 200 -defaultsOSRD
-preplace port port-id_m_wb_reset_0 -pg 1 -lvl 6 -x 1860 -y 30 -defaultsOSRD
-preplace port port-id_m_wb_stall_0 -pg 1 -lvl 0 -x -20 -y 140 -defaultsOSRD
-preplace port port-id_m_wb_stb_0 -pg 1 -lvl 6 -x 1860 -y 90 -defaultsOSRD
-preplace port port-id_m_wb_we_0 -pg 1 -lvl 6 -x 1860 -y 120 -defaultsOSRD
-preplace portBus wb_irq0 -pg 1 -lvl 0 -x -20 -y 720 -defaultsOSRD
-preplace portBus wb_irq1 -pg 1 -lvl 0 -x -20 -y 750 -defaultsOSRD
-preplace portBus m_wb_adr_0 -pg 1 -lvl 6 -x 1860 -y 150 -defaultsOSRD
-preplace portBus m_wb_dat_r_0 -pg 1 -lvl 0 -x -20 -y 170 -defaultsOSRD
-preplace portBus m_wb_dat_w_0 -pg 1 -lvl 6 -x 1860 -y 180 -defaultsOSRD
-preplace portBus m_wb_sel_0 -pg 1 -lvl 6 -x 1860 -y 210 -defaultsOSRD
-preplace portBus wb_irq2 -pg 1 -lvl 0 -x -20 -y 780 -defaultsOSRD
-preplace portBus wb_irq3 -pg 1 -lvl 0 -x -20 -y 810 -defaultsOSRD
-preplace inst microblaze_0 -pg 1 -lvl 3 -x 940 -y 420 -defaultsOSRD
-preplace inst microblaze_0_local_memory -pg 1 -lvl 4 -x 1320 -y 280 -defaultsOSRD
-preplace inst microblaze_0_axi_periph -pg 1 -lvl 4 -x 1320 -y 460 -defaultsOSRD
-preplace inst microblaze_0_axi_intc -pg 1 -lvl 2 -x 550 -y 740 -defaultsOSRD
-preplace inst microblaze_0_xlconcat -pg 1 -lvl 1 -x 200 -y 750 -defaultsOSRD
-preplace inst mdm_1 -pg 1 -lvl 2 -x 550 -y 430 -defaultsOSRD
-preplace inst rst_Clk_100M -pg 1 -lvl 1 -x 200 -y 330 -defaultsOSRD
-preplace inst axi_uartlite_0 -pg 1 -lvl 5 -x 1680 -y 870 -defaultsOSRD
-preplace inst axi_timer_0 -pg 1 -lvl 5 -x 1680 -y 470 -defaultsOSRD
-preplace inst axi_timer_1 -pg 1 -lvl 5 -x 1680 -y 670 -defaultsOSRD
-preplace inst axlite2wbsp_0 -pg 1 -lvl 5 -x 1680 -y 120 -defaultsOSRD
-preplace inst axi_gpio_0 -pg 1 -lvl 5 -x 1680 -y 300 -defaultsOSRD
-preplace netloc In2_0_1 1 0 1 0J 720n
-preplace netloc In3_0_1 1 0 1 NJ 750
-preplace netloc In5_0_1 1 0 1 0J 780n
-preplace netloc axi_timer_0_interrupt 1 0 6 30 870 NJ 870 NJ 870 NJ 870 1450J 780 1840
-preplace netloc axi_timer_1_interrupt 1 0 6 10 880 NJ 880 NJ 880 NJ 880 1530J 790 1830
-preplace netloc axi_uartlite_0_interrupt 1 0 6 20 950 NJ 950 NJ 950 NJ 950 NJ 950 1830
-preplace netloc axlite2wbsp_0_m_wb_adr 1 5 1 1840J 140n
-preplace netloc axlite2wbsp_0_m_wb_cyc 1 5 1 1840J 60n
-preplace netloc axlite2wbsp_0_m_wb_dat_w 1 5 1 1840J 160n
-preplace netloc axlite2wbsp_0_m_wb_reset 1 5 1 1830J 30n
-preplace netloc axlite2wbsp_0_m_wb_sel 1 5 1 1830J 180n
-preplace netloc axlite2wbsp_0_m_wb_stb 1 5 1 1830J 90n
-preplace netloc axlite2wbsp_0_m_wb_we 1 5 1 NJ 120
-preplace netloc m_wb_ack_0_1 1 0 5 NJ 110 NJ 110 NJ 110 NJ 110 1530J
-preplace netloc m_wb_dat_r_0_1 1 0 5 0J 160 NJ 160 NJ 160 NJ 160 NJ
-preplace netloc m_wb_err_0_1 1 0 5 NJ 200 370J 180 NJ 180 NJ 180 NJ
-preplace netloc m_wb_stall_0_1 1 0 5 NJ 140 NJ 140 NJ 140 NJ 140 NJ
-preplace netloc mdm_1_debug_sys_rst 1 0 3 30 430 390J 350 680
-preplace netloc microblaze_0_Clk 1 0 5 0 440 400 340 710 330 1180 130 1510
-preplace netloc microblaze_0_intr 1 1 1 N 750
-preplace netloc reset_rtl_1 1 0 1 NJ 310
-preplace netloc rst_Clk_100M_bus_struct_reset 1 1 3 N 310 NJ 310 NJ
-preplace netloc rst_Clk_100M_mb_reset 1 1 2 370 330 690J
-preplace netloc rst_Clk_100M_peripheral_aresetn 1 1 4 380 510 NJ 510 1170 580 1520
-preplace netloc In6_0_1 1 0 1 N 810
-preplace netloc axi_gpio_0_GPIO 1 5 1 NJ 290
-preplace netloc axi_gpio_0_GPIO2 1 5 1 1840J 310n
-preplace netloc axi_uartlite_0_UART 1 5 1 NJ 860
-preplace netloc microblaze_0_axi_dp 1 3 1 N 440
-preplace netloc microblaze_0_axi_periph_M01_AXI 1 4 1 N 420
-preplace netloc microblaze_0_axi_periph_M02_AXI 1 4 1 1500 440n
-preplace netloc microblaze_0_axi_periph_M03_AXI 1 4 1 1480 460n
-preplace netloc microblaze_0_axi_periph_M04_AXI 1 4 1 1470 60n
-preplace netloc microblaze_0_axi_periph_M05_AXI 1 4 1 1490 280n
-preplace netloc microblaze_0_axi_periph_M06_AXI 1 1 4 420 170 NJ 170 NJ 170 1460
-preplace netloc microblaze_0_debug 1 2 1 N 410
-preplace netloc microblaze_0_dlmb_1 1 3 1 1170 250n
-preplace netloc microblaze_0_ilmb_1 1 3 1 1190 270n
-preplace netloc microblaze_0_intc_axi 1 1 4 410 190 NJ 190 NJ 190 1450
-preplace netloc microblaze_0_interrupt 1 2 1 700 390n
-levelinfo -pg 1 -20 200 550 940 1320 1680 1860
-pagesize -pg 1 -db -bbox -sgen -200 0 2040 960
+preplace port usb_uart -pg 1 -lvl 6 -x 2060 -y 1300 -defaultsOSRD
+preplace port GPIO_0 -pg 1 -lvl 6 -x 2060 -y 730 -defaultsOSRD
+preplace port GPIO2_0 -pg 1 -lvl 6 -x 2060 -y 760 -defaultsOSRD
+preplace port ddr2_sdram -pg 1 -lvl 6 -x 2060 -y 280 -defaultsOSRD
+preplace port port-id_sysclk -pg 1 -lvl 0 -x 0 -y 450 -defaultsOSRD
+preplace port port-id_sysreset_n -pg 1 -lvl 0 -x 0 -y 480 -defaultsOSRD
+preplace port port-id_m_wb_ack_0 -pg 1 -lvl 0 -x 0 -y 370 -defaultsOSRD
+preplace port port-id_m_wb_cyc_0 -pg 1 -lvl 6 -x 2060 -y 500 -defaultsOSRD
+preplace port port-id_m_wb_err_0 -pg 1 -lvl 0 -x 0 -y 630 -defaultsOSRD
+preplace port port-id_m_wb_reset_0 -pg 1 -lvl 6 -x 2060 -y 470 -defaultsOSRD
+preplace port port-id_m_wb_stall_0 -pg 1 -lvl 0 -x 0 -y 600 -defaultsOSRD
+preplace port port-id_m_wb_stb_0 -pg 1 -lvl 6 -x 2060 -y 530 -defaultsOSRD
+preplace port port-id_m_wb_we_0 -pg 1 -lvl 6 -x 2060 -y 560 -defaultsOSRD
+preplace port port-id_ddr2_clk_i -pg 1 -lvl 0 -x 0 -y 340 -defaultsOSRD
+preplace portBus wb_irq0 -pg 1 -lvl 0 -x 0 -y 1320 -defaultsOSRD
+preplace portBus wb_irq1 -pg 1 -lvl 0 -x 0 -y 1350 -defaultsOSRD
+preplace portBus m_wb_adr_0 -pg 1 -lvl 6 -x 2060 -y 590 -defaultsOSRD
+preplace portBus m_wb_dat_r_0 -pg 1 -lvl 0 -x 0 -y 400 -defaultsOSRD
+preplace portBus m_wb_dat_w_0 -pg 1 -lvl 6 -x 2060 -y 620 -defaultsOSRD
+preplace portBus m_wb_sel_0 -pg 1 -lvl 6 -x 2060 -y 650 -defaultsOSRD
+preplace portBus wb_irq2 -pg 1 -lvl 0 -x 0 -y 1380 -defaultsOSRD
+preplace portBus wb_irq3 -pg 1 -lvl 0 -x 0 -y 1410 -defaultsOSRD
+preplace inst microblaze_0 -pg 1 -lvl 3 -x 970 -y 880 -defaultsOSRD
+preplace inst microblaze_0_local_memory -pg 1 -lvl 4 -x 1450 -y 690 -defaultsOSRD
+preplace inst microblaze_0_axi_periph -pg 1 -lvl 4 -x 1450 -y 910 -defaultsOSRD
+preplace inst microblaze_0_axi_intc -pg 1 -lvl 2 -x 590 -y 900 -defaultsOSRD
+preplace inst microblaze_0_xlconcat -pg 1 -lvl 1 -x 230 -y 1350 -defaultsOSRD
+preplace inst mdm_1 -pg 1 -lvl 2 -x 590 -y 700 -defaultsOSRD
+preplace inst rst_Clk_100M -pg 1 -lvl 1 -x 230 -y 490 -defaultsOSRD
+preplace inst axi_uartlite_0 -pg 1 -lvl 5 -x 1870 -y 1310 -defaultsOSRD
+preplace inst axi_timer_0 -pg 1 -lvl 5 -x 1870 -y 910 -defaultsOSRD
+preplace inst axi_timer_1 -pg 1 -lvl 5 -x 1870 -y 1110 -defaultsOSRD
+preplace inst axlite2wbsp_0 -pg 1 -lvl 5 -x 1870 -y 560 -defaultsOSRD
+preplace inst axi_gpio_0 -pg 1 -lvl 5 -x 1870 -y 740 -defaultsOSRD
+preplace inst mig_7series_0 -pg 1 -lvl 5 -x 1870 -y 330 -defaultsOSRD
+preplace inst rst_mig_7series_0_81M -pg 1 -lvl 4 -x 1450 -y 100 -defaultsOSRD
+preplace netloc In2_0_1 1 0 1 20J 1320n
+preplace netloc In3_0_1 1 0 1 NJ 1350
+preplace netloc In5_0_1 1 0 1 20J 1380n
+preplace netloc In6_0_1 1 0 1 NJ 1410
+preplace netloc axi_timer_0_interrupt 1 0 6 30 1220 NJ 1220 NJ 1220 NJ 1220 NJ 1220 2030
+preplace netloc axi_timer_1_interrupt 1 0 6 50 1230 NJ 1230 NJ 1230 NJ 1230 NJ 1230 2020
+preplace netloc axi_uartlite_0_interrupt 1 0 6 50 1470 NJ 1470 NJ 1470 NJ 1470 NJ 1470 2020
+preplace netloc axlite2wbsp_0_m_wb_adr 1 5 1 2040J 580n
+preplace netloc axlite2wbsp_0_m_wb_cyc 1 5 1 2040J 500n
+preplace netloc axlite2wbsp_0_m_wb_dat_w 1 5 1 2040J 600n
+preplace netloc axlite2wbsp_0_m_wb_reset 1 5 1 2020J 470n
+preplace netloc axlite2wbsp_0_m_wb_sel 1 5 1 2020J 620n
+preplace netloc axlite2wbsp_0_m_wb_stb 1 5 1 2020J 530n
+preplace netloc axlite2wbsp_0_m_wb_we 1 5 1 NJ 560
+preplace netloc m_wb_ack_0_1 1 0 5 NJ 370 NJ 370 NJ 370 NJ 370 1720J
+preplace netloc m_wb_dat_r_0_1 1 0 5 30J 390 NJ 390 NJ 390 NJ 390 1690J
+preplace netloc m_wb_err_0_1 1 0 5 40J 610 430J 590 NJ 590 NJ 590 1680J
+preplace netloc m_wb_stall_0_1 1 0 5 NJ 600 420J 580 NJ 580 NJ 580 NJ
+preplace netloc mdm_1_debug_sys_rst 1 0 3 60 620 NJ 620 720
+preplace netloc microblaze_0_Clk 1 0 5 30 640 400 1010 740 980 1240 770 1700
+preplace netloc microblaze_0_intr 1 1 1 460 910n
+preplace netloc reset_rtl_1 1 0 5 20 320 NJ 320 NJ 320 NJ 320 NJ
+preplace netloc rst_Clk_100M_bus_struct_reset 1 1 3 440 610 NJ 610 1220J
+preplace netloc rst_Clk_100M_mb_reset 1 1 2 450 790 720J
+preplace netloc rst_Clk_100M_peripheral_aresetn 1 1 4 410 1020 NJ 1020 1250 1040 1710
+preplace netloc sys_clk_i_1 1 0 5 NJ 340 NJ 340 NJ 340 NJ 340 NJ
+preplace netloc mig_7series_0_ui_clk 1 3 3 1260 220 NJ 220 2030
+preplace netloc mig_7series_0_mmcm_locked 1 3 3 1280 200 NJ 200 2040
+preplace netloc mig_7series_0_ui_clk_sync_rst 1 3 3 1270 210 NJ 210 2020
+preplace netloc rst_mig_7series_0_81M_peripheral_aresetn 1 4 1 1720 140n
+preplace netloc mig_7series_0_init_calib_complete 1 0 6 50 590 400J 440 NJ 440 NJ 440 NJ 440 2020
+preplace netloc axi_gpio_0_GPIO 1 5 1 NJ 730
+preplace netloc axi_gpio_0_GPIO2 1 5 1 2040J 750n
+preplace netloc axi_uartlite_0_UART 1 5 1 NJ 1300
+preplace netloc microblaze_0_axi_dp 1 3 1 1220 860n
+preplace netloc microblaze_0_axi_periph_M01_AXI 1 4 1 N 860
+preplace netloc microblaze_0_axi_periph_M02_AXI 1 4 1 1650 880n
+preplace netloc microblaze_0_axi_periph_M03_AXI 1 4 1 1640 900n
+preplace netloc microblaze_0_axi_periph_M04_AXI 1 4 1 1660 500n
+preplace netloc microblaze_0_axi_periph_M05_AXI 1 4 1 1680 720n
+preplace netloc microblaze_0_axi_periph_M06_AXI 1 1 4 460 600 NJ 600 NJ 600 1630
+preplace netloc microblaze_0_debug 1 2 1 740 680n
+preplace netloc microblaze_0_dlmb_1 1 3 1 1200 660n
+preplace netloc microblaze_0_ilmb_1 1 3 1 1210 680n
+preplace netloc microblaze_0_intc_axi 1 1 4 460 780 NJ 780 NJ 780 1620
+preplace netloc microblaze_0_interrupt 1 2 1 730 850n
+preplace netloc mig_7series_0_DDR2 1 5 1 NJ 280
+preplace netloc microblaze_0_axi_periph_M07_AXI 1 4 1 1670 300n
+preplace netloc microblaze_0_M_AXI_IC 1 3 1 1230 880n
+preplace netloc microblaze_0_M_AXI_DC 1 3 1 N 900
+levelinfo -pg 1 0 230 590 970 1450 1870 2060
+pagesize -pg 1 -db -bbox -sgen -180 0 2240 1480
 "
 }
 0
