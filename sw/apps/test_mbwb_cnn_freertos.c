@@ -37,7 +37,9 @@
 #include "task.h"
 #include "MBWB_CNN.h"
 #include "MBWB_LCD.h"
+#include "xil_cache.h"
 #include "xil_printf.h"
+#include "xparameters.h"
 #include "xstatus.h"
 #include "cnn_test_images.h"
 
@@ -388,8 +390,23 @@ static void cnn_task(void *unused)
     for (;;) vTaskDelay(1);
 }
 
+/* Turn on the I/D caches if the hardware has them (DDR2 build); no-op otherwise.
+ * See caches_enable() in test_mbwb_esp_image_freertos.c. */
+static void caches_enable(void)
+{
+#if defined(XPAR_MICROBLAZE_USE_ICACHE) && (XPAR_MICROBLAZE_USE_ICACHE != 0)
+    Xil_ICacheInvalidate();
+    Xil_ICacheEnable();
+#endif
+#if defined(XPAR_MICROBLAZE_USE_DCACHE) && (XPAR_MICROBLAZE_USE_DCACHE != 0)
+    Xil_DCacheInvalidate();
+    Xil_DCacheEnable();
+#endif
+}
+
 int main(void)
 {
+    caches_enable();
     MBWB_CNN_Write(CNN_IRQ_ENABLE, 0);
     MBWB_CNN_Write(CNN_IRQ_STATUS, 3);
     if (xTaskCreate(cnn_task, "cnn", 1024, 0, tskIDLE_PRIORITY + 2, &cnn_task_handle) != pdPASS) return 1;

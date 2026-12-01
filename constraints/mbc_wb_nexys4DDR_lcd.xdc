@@ -11,6 +11,14 @@ create_clock -add -name sys_clk_pin -period 10.00 -waveform {0 5} [get_ports {CL
 set_property CFGBVS VCCO [current_design]
 set_property CONFIG_VOLTAGE 3.3 [current_design]
 
+## Configuration from the on-board QSPI flash (S25FL128S), used for standalone boot:
+## quad-SPI bus, ~33 MHz configuration clock and a compressed bitstream load it in a
+## fraction of a second.  The application image is stored after the bitstream (0x0080_0000).
+set_property CONFIG_MODE SPIx4 [current_design]
+set_property BITSTREAM.CONFIG.SPI_BUSWIDTH 4 [current_design]
+set_property BITSTREAM.CONFIG.CONFIGRATE 33 [current_design]
+set_property BITSTREAM.GENERAL.COMPRESS TRUE [current_design]
+
 ##Switches
 
 set_property -dict { PACKAGE_PIN J15   IOSTANDARD LVCMOS33 } [get_ports { SW[0] }]; #IO_L24N_T3_RS0_15 Sch=sw[0]
@@ -143,6 +151,15 @@ set_property -dict { PACKAGE_PIN F16   IOSTANDARD LVCMOS33 }               [get_
 ## synchronizers, so there is no SCLK clock domain to time.
 set_false_path -from [get_ports { ESP_SCLK ESP_CS_N ESP_MOSI }]
 set_false_path -to   [get_ports { ESP_MISO ESP_ATTN }]
+
+## DDR2: the MIG's init_calib_complete (ui_clk, 81.25 MHz) holds the 100 MHz
+## processor reset block (rst_Clk_100M/aux_reset_in, which has its own 2-FF
+## synchronizer) until calibration is done.  It rises once after power-up and
+## never changes again, so the crossing into the 100 MHz clock is not timed.
+## (All other ui_clk <-> sysclk traffic goes through the SmartConnect, which
+## carries its own clock-crossing constraints.)
+set_false_path -from [get_cells -hierarchical -filter {NAME =~ *u_ddr_calib_top/init_calib_complete_reg*}] \
+               -to   [get_clocks -of_objects [get_pins u_clkgen/inst/mmcm_adv_inst/CLKOUT0]]
 ## The previous ESP32 UART link (hdl/esp32_uart/wb_esp.sv) used the same header:
 ##   JB4 = ESP_TXD, JB10 = ESP_RXD (PULLUP), JB3 = ESP_RTS_N, JB9 = ESP_CTS_N (PULLUP)
 ## Original JB template:
@@ -287,11 +304,11 @@ set_property -dict { PACKAGE_PIN D4    IOSTANDARD LVCMOS33 } [get_ports { UART_R
 
 ##Quad SPI Flash
 
-#set_property -dict { PACKAGE_PIN K17   IOSTANDARD LVCMOS33 } [get_ports { QSPI_DQ[0] }]; #IO_L1P_T0_D00_MOSI_14 Sch=qspi_dq[0]
-#set_property -dict { PACKAGE_PIN K18   IOSTANDARD LVCMOS33 } [get_ports { QSPI_DQ[1] }]; #IO_L1N_T0_D01_DIN_14 Sch=qspi_dq[1]
-#set_property -dict { PACKAGE_PIN L14   IOSTANDARD LVCMOS33 } [get_ports { QSPI_DQ[2] }]; #IO_L2P_T0_D02_14 Sch=qspi_dq[2]
-#set_property -dict { PACKAGE_PIN M14   IOSTANDARD LVCMOS33 } [get_ports { QSPI_DQ[3] }]; #IO_L2N_T0_D03_14 Sch=qspi_dq[3]
-#set_property -dict { PACKAGE_PIN L13   IOSTANDARD LVCMOS33 } [get_ports { QSPI_CSN }]; #IO_L6P_T0_FCS_B_14 Sch=qspi_csn
+set_property -dict { PACKAGE_PIN K17   IOSTANDARD LVCMOS33 } [get_ports { QSPI_DQ[0] }]; #IO_L1P_T0_D00_MOSI_14 Sch=qspi_dq[0]
+set_property -dict { PACKAGE_PIN K18   IOSTANDARD LVCMOS33 } [get_ports { QSPI_DQ[1] }]; #IO_L1N_T0_D01_DIN_14 Sch=qspi_dq[1]
+set_property -dict { PACKAGE_PIN L14   IOSTANDARD LVCMOS33 } [get_ports { QSPI_DQ[2] }]; #IO_L2P_T0_D02_14 Sch=qspi_dq[2]
+set_property -dict { PACKAGE_PIN M14   IOSTANDARD LVCMOS33 } [get_ports { QSPI_DQ[3] }]; #IO_L2N_T0_D03_14 Sch=qspi_dq[3]
+set_property -dict { PACKAGE_PIN L13   IOSTANDARD LVCMOS33 } [get_ports { QSPI_CSN }]; #IO_L6P_T0_FCS_B_14 Sch=qspi_csn
 
 
 

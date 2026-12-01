@@ -11,7 +11,19 @@
  *
  * @detail
  * This is the top level module that instantiates the embedded system (embsys) and the wishbone bus subystem and connects the signals 
- * to the FPGA pins on the Nexys4 DDR board.  This version does not include SDRAM but has 128KB of BRAM for program memory.
+ * to the FPGA pins on the Nexys4 DDR board.
+ *
+ * Program memory is the board's 128 MB DDR2 (MIG in the block design, 0x8800_0000, cached by
+ * the MicroBlaze I/D caches); the 32 KB local BRAM holds only the reset/interrupt vectors.
+ * clk_wiz_0 makes the 100 MHz system clock, the MIG's 200 MHz system/reference clock and
+ * the 50 MHz AXI Quad SPI ext_spi_clk.
+ * The DDR2 pin locations and I/O standards come from the MIG's own constraints, so the
+ * ddr2_* ports are not in the board XDC.
+ *
+ * QSPI flash (S25FL128S, the FPGA's configuration flash): AXI Quad SPI at 0x44A0_0000 in
+ * the block design, quad mode, SCK = 50 MHz / 2 = 25 MHz.  SCK is the configuration clock
+ * pin (CCLK), which the IP drives through its internal STARTUPE2, so it has no port here.
+ * The bootloader in local BRAM uses it to copy the application from flash to DDR2.
  */
  // SPDX-License-Identifier: MIT
  
@@ -67,14 +79,36 @@ module mbc_wb_nexys4DDR (
 
     // UART
     output wire        UART_RXD_OUT,
-    input  wire        UART_TXD_IN
+    input  wire        UART_TXD_IN,
+
+    // Quad SPI configuration flash (SCK = CCLK, via STARTUPE2 inside the AXI Quad SPI)
+    inout  wire [3:0]	QSPI_DQ,
+    inout  wire		QSPI_CSN,
+
+    // DDR2 SDRAM (128 MB, on-board) - pins set by the MIG constraints
+    output wire [12:0]	ddr2_addr,
+    output wire [2:0]	ddr2_ba,
+    output wire		ddr2_ras_n,
+    output wire		ddr2_cas_n,
+    output wire		ddr2_we_n,
+    output wire [0:0]	ddr2_ck_p,
+    output wire [0:0]	ddr2_ck_n,
+    output wire [0:0]	ddr2_cke,
+    output wire [0:0]	ddr2_cs_n,
+    output wire [1:0]	ddr2_dm,
+    output wire [0:0]	ddr2_odt,
+    inout  wire [15:0]	ddr2_dq,
+    inout  wire [1:0]	ddr2_dqs_p,
+    inout  wire [1:0]	ddr2_dqs_n
 );
 
     // ------------------------------------------------------------
     // Clock and Reset logic - active‑low reset)
     // ------------------------------------------------------------
     wire sysclk;		// 100MHz in this configuration
-    wire locked;		// PLL locked from clock generator
+    wire ddr2_clk;		// 200MHz MIG system + reference clock
+    wire spi_clk;		// 50MHz AXI Quad SPI ext_spi_clk (flash SCK = 25MHz)
+    wire locked;		// PLL locked from clock generator (covers all three clocks)
     wire m_wb_reset;	// Wishbone bus reset from AXI/Wishbone bus bridge 
 
     wire sysreset_n = CPU_RESETN & locked;
@@ -86,7 +120,8 @@ module mbc_wb_nexys4DDR (
     clk_wiz_0 u_clkgen
    (
     .clk_out1(sysclk),		// 100MHz for CPU, AXI, and WB
-    .clk_out2(),		// 25MHz VGA clock - unused (LCD runs from sysclk)
+    .clk_out2(ddr2_clk),	// 200MHz for the MIG (DDR2)
+    .clk_out3(spi_clk),		// 50MHz for the AXI Quad SPI (QSPI flash)
     .resetn(CPU_RESETN),
     .locked(locked),
     .clk_in1(CLK100MHZ)
@@ -158,17 +193,59 @@ module mbc_wb_nexys4DDR (
 
 
     // ------------------------------------------------------------
+    // QSPI flash tri-state buffers.  The block design is instantiated directly
+    // (not through its wrapper), so its SPI interface arrives as separate
+    // _i/_o/_t signals; _t = 1 means high impedance (IOBUF convention).
+    // ------------------------------------------------------------
+    wire [3:0] qspi_io_i, qspi_io_o, qspi_io_t;
+    wire       qspi_ss_i, qspi_ss_o, qspi_ss_t;
+
+    genvar q;
+    generate
+        for (q = 0; q < 4; q++) begin : g_qspi_dq
+            IOBUF u_qspi_dq_buf (.I(qspi_io_o[q]), .O(qspi_io_i[q]), .T(qspi_io_t[q]), .IO(QSPI_DQ[q]));
+        end
+    endgenerate
+    IOBUF u_qspi_csn_buf (.I(qspi_ss_o), .O(qspi_ss_i), .T(qspi_ss_t), .IO(QSPI_CSN));
+
+
+    // ------------------------------------------------------------
     // Instantiate the embedded system (embsys)
     // ------------------------------------------------------------        
     mbc_wb_embsys u_embsys (
         // system clock and reset
         .sysclk(sysclk),
-        .sysreset_n(sysreset_n),
-        
+        .sysreset_n(sysreset_n),	// also the MIG's sys_rst (active low)
+
+        // DDR2 (MIG): 200MHz clock in, memory pins out
+        .ddr2_clk_i(ddr2_clk),
+        .ddr2_sdram_addr(ddr2_addr),
+        .ddr2_sdram_ba(ddr2_ba),
+        .ddr2_sdram_ras_n(ddr2_ras_n),
+        .ddr2_sdram_cas_n(ddr2_cas_n),
+        .ddr2_sdram_we_n(ddr2_we_n),
+        .ddr2_sdram_ck_p(ddr2_ck_p),
+        .ddr2_sdram_ck_n(ddr2_ck_n),
+        .ddr2_sdram_cke(ddr2_cke),
+        .ddr2_sdram_cs_n(ddr2_cs_n),
+        .ddr2_sdram_dm(ddr2_dm),
+        .ddr2_sdram_odt(ddr2_odt),
+        .ddr2_sdram_dq(ddr2_dq),
+        .ddr2_sdram_dqs_p(ddr2_dqs_p),
+        .ddr2_sdram_dqs_n(ddr2_dqs_n),
+
         // UARTLite connections
         .usb_uart_rxd(UART_TXD_IN),	    // FT2232 output, FPGA input
-        .usb_uart_txd(UART_RXD_OUT),	// FT2232 input, FPGA output 
-  
+        .usb_uart_txd(UART_RXD_OUT),	// FT2232 input, FPGA output
+
+        // AXI Quad SPI (QSPI flash): 50MHz ext_spi_clk, data/CS through the IOBUFs above
+        .spi_clk(spi_clk),
+        .qspi_flash_io0_i(qspi_io_i[0]), .qspi_flash_io0_o(qspi_io_o[0]), .qspi_flash_io0_t(qspi_io_t[0]),
+        .qspi_flash_io1_i(qspi_io_i[1]), .qspi_flash_io1_o(qspi_io_o[1]), .qspi_flash_io1_t(qspi_io_t[1]),
+        .qspi_flash_io2_i(qspi_io_i[2]), .qspi_flash_io2_o(qspi_io_o[2]), .qspi_flash_io2_t(qspi_io_t[2]),
+        .qspi_flash_io3_i(qspi_io_i[3]), .qspi_flash_io3_o(qspi_io_o[3]), .qspi_flash_io3_t(qspi_io_t[3]),
+        .qspi_flash_ss_i(qspi_ss_i), .qspi_flash_ss_o(qspi_ss_o), .qspi_flash_ss_t(qspi_ss_t),
+
         // Wishbone bus connections
         .m_wb_ack_0(m_wb_ack),
         .m_wb_adr_0(m_wb_adr),
