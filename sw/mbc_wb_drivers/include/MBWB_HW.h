@@ -25,7 +25,8 @@
  *   - Region 1: Seven-segment display
  *   - Region 2: Error peripheral
  *   - Region 3: ST7796S SPI TFT LCD (replaces the VGA text display)
- *   - Region 4: ESP32 UART link
+ *   - Region 4: ESP32 link - SPI (wb_esp_spi, MBWB_ESPSPI_*) in this build;
+ *               the UART version (wb_esp, MBWB_ESP_*) uses the same region
  *   - Regions 5-7: unused (answered by the error peripheral)
  * Each peripheral occupies one 64 KB MMIO region.
  *
@@ -222,6 +223,68 @@ extern "C" {
 #define MBWB_ESP_ID_VALUE            0x45533332U  // "ES32"
 
 /* -------------------------------------------------------------------------- */
+/*  ESP32 SPI link peripheral register map (wb_esp_spi.sv)                    */
+/* -------------------------------------------------------------------------- */
+
+/*
+ * Same region (and same FIFO data registers) as the UART version above; only
+ * one of the two is built into the hardware at a time.  Check the ID register
+ * to tell them apart.
+ */
+#define MBWB_ESPSPI_BASEADDR            MBWB_ESP_BASEADDR
+
+#define MBWB_ESPSPI_CTRL_REG            MBWB_REG0   // byte offset 0x00  RW
+#define MBWB_ESPSPI_STATUS_REG          MBWB_REG1   // byte offset 0x04  RO + W1C flag bits
+#define MBWB_ESPSPI_USER_REG            MBWB_REG2   // byte offset 0x08  RW
+#define MBWB_ESPSPI_LEVEL_REG           MBWB_REG3   // byte offset 0x0C  RO
+#define MBWB_ESPSPI_RXTHRESH_REG        MBWB_REG4   // byte offset 0x10  RW
+#define MBWB_ESPSPI_MAILBOX_REG         MBWB_REG5   // byte offset 0x14  RO
+#define MBWB_ESPSPI_TXTHRESH_REG        MBWB_REG6   // byte offset 0x18  RW
+#define MBWB_ESPSPI_XFERCNT_REG         MBWB_REG7   // byte offset 0x1C  RO
+#define MBWB_ESPSPI_TXDATA_REG          MBWB_REG8   // byte offset 0x20  WO
+#define MBWB_ESPSPI_TXDATA32_REG        MBWB_REG9   // byte offset 0x24  WO
+#define MBWB_ESPSPI_RXDATA_REG          MBWB_REG10  // byte offset 0x28  RO (pops)
+#define MBWB_ESPSPI_RXDATA32_REG        MBWB_REG11  // byte offset 0x2C  RO (pops)
+#define MBWB_ESPSPI_ID_REG              MBWB_REG12  // byte offset 0x30  RO
+#define MBWB_ESPSPI_FIFOSZ_REG          MBWB_REG13  // byte offset 0x34  RO
+#define MBWB_ESPSPI_LASTLEN_REG         MBWB_REG14  // byte offset 0x38  RO
+
+/* ESPSPI_CTRL fields */
+#define MBWB_ESPSPI_CTRL_RX_IRQ_EN_MASK    0x00000001U
+#define MBWB_ESPSPI_CTRL_TX_IRQ_EN_MASK    0x00000002U
+#define MBWB_ESPSPI_CTRL_XFER_IRQ_EN_MASK  0x00000004U  // IRQ on XFER_DONE
+#define MBWB_ESPSPI_CTRL_MBOX_IRQ_EN_MASK  0x00000008U  // IRQ on MBOX
+#define MBWB_ESPSPI_CTRL_RX_FLUSH_MASK     0x00000010U  // write 1: empty RX FIFO
+#define MBWB_ESPSPI_CTRL_TX_FLUSH_MASK     0x00000020U  // write 1: empty TX FIFO
+#define MBWB_ESPSPI_CTRL_ATTN_MASK         0x00000040U  // drive ESP_ATTN high
+#define MBWB_ESPSPI_CTRL_ATTN_AUTO_MASK    0x00000080U  // ESP_ATTN high while TX data waits
+
+/* ESPSPI_STATUS fields */
+#define MBWB_ESPSPI_STATUS_RX_AVAIL_MASK   0x00000001U
+#define MBWB_ESPSPI_STATUS_RX_FULL_MASK    0x00000002U
+#define MBWB_ESPSPI_STATUS_TX_EMPTY_MASK   0x00000004U  // nothing waiting for the ESP32
+#define MBWB_ESPSPI_STATUS_TX_FULL_MASK    0x00000008U
+#define MBWB_ESPSPI_STATUS_CS_ACTIVE_MASK  0x00000010U  // SPI transaction in progress
+#define MBWB_ESPSPI_STATUS_ATTN_MASK       0x00000020U
+#define MBWB_ESPSPI_STATUS_IRQ_MASK        0x00000080U
+#define MBWB_ESPSPI_STATUS_RX_IRQ_MASK     0x00000100U
+#define MBWB_ESPSPI_STATUS_TX_IRQ_MASK     0x00000200U
+#define MBWB_ESPSPI_STATUS_OVERRUN_MASK    0x00010000U  // W1C
+#define MBWB_ESPSPI_STATUS_FRAG_MASK       0x00020000U  // W1C
+#define MBWB_ESPSPI_STATUS_UNDERRUN_MASK   0x00040000U  // W1C
+#define MBWB_ESPSPI_STATUS_XFER_DONE_MASK  0x00080000U  // W1C
+#define MBWB_ESPSPI_STATUS_MBOX_MASK       0x00100000U  // W1C
+#define MBWB_ESPSPI_STATUS_ERROR_MASK      0x00070000U
+#define MBWB_ESPSPI_STATUS_W1C_MASK        0x001F0000U
+
+/* ESPSPI_LEVEL / ESPSPI_FIFOSZ fields */
+#define MBWB_ESPSPI_RX_FIELD_MASK       0x0000FFFFU
+#define MBWB_ESPSPI_TX_FIELD_SHIFT      16U
+
+#define MBWB_ESPSPI_RXDATA_EMPTY_MASK   0x80000000U  // ESPSPI_RXDATA: FIFO was empty
+#define MBWB_ESPSPI_ID_VALUE            0x45535049U  // "ESPI"
+
+/* -------------------------------------------------------------------------- */
 /*  AXI interrupt-controller input assignments                                */
 /* -------------------------------------------------------------------------- */
 
@@ -238,7 +301,8 @@ extern "C" {
 #define MBWB_BIO_INTERRUPT_ID        2U  // wb_irq0: board I/O
 #define MBWB_LCD_INTERRUPT_ID        3U  // wb_irq1: LCD interface idle
 #define MBWB_RESERVED_INTERRUPT_ID   MBWB_LCD_INTERRUPT_ID  // legacy name
-#define MBWB_ESP_INTERRUPT_ID        5U  // wb_irq2: ESP32 UART link
+#define MBWB_ESP_INTERRUPT_ID        5U  // wb_irq2: ESP32 link (UART or SPI)
+#define MBWB_ESPSPI_INTERRUPT_ID     MBWB_ESP_INTERRUPT_ID
 
 #ifdef __cplusplus
 }

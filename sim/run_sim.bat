@@ -15,9 +15,8 @@ call %VIVADO_BIN%\xvlog.bat -sv ^
   %HDL%\lcd\lcd_fifo.sv ^
   %HDL%\lcd\lcd_spi_engine.sv ^
   %HDL%\lcd\wb_lcd.sv ^
-  %HDL%\esp\esp_uart_rx.sv ^
-  %HDL%\esp\esp_uart_tx.sv ^
-  %HDL%\esp\wb_esp.sv ^
+  %HDL%\esp32_spi\esp_spi_slave.sv ^
+  %HDL%\esp32_spi\wb_esp_spi.sv ^
   %HDL%\wishbone\wb_subsystem.sv ^
   tb_wb_lcd.sv || exit /b 1
 call %VIVADO_BIN%\xelab.bat -debug typical tb_wb_lcd -s tb_wb_lcd_sim || exit /b 1

@@ -58,11 +58,12 @@ module mbc_wb_nexys4DDR (
     output wire		LCD_RST_N,
     output wire		LCD_BL,
 
-    // ESP32 UART link (Pmod header JB)
-    output wire		ESP_TXD,	// FPGA -> ESP32 RX
-    input  wire		ESP_RXD,	// ESP32 TX -> FPGA
-    output wire		ESP_RTS_N,	// FPGA -> ESP32 CTS
-    input  wire		ESP_CTS_N,	// ESP32 RTS -> FPGA
+    // ESP32 SPI link (Pmod header JB, the ESP32 is the SPI master)
+    input  wire		ESP_SCLK,	// ESP32 SCLK -> FPGA
+    input  wire		ESP_CS_N,	// ESP32 CS#  -> FPGA
+    input  wire		ESP_MOSI,	// ESP32 MOSI -> FPGA
+    output wire		ESP_MISO,	// FPGA -> ESP32 MISO
+    output wire		ESP_ATTN,	// FPGA -> ESP32 attention request
 
     // UART
     output wire        UART_RXD_OUT,
@@ -233,11 +234,12 @@ module mbc_wb_nexys4DDR (
 	.LCD_RST_N(LCD_RST_N),
 	.LCD_BL(LCD_BL),
 
-	// ESP32 UART link
-	.ESP_TXD(ESP_TXD),
-	.ESP_RXD(ESP_RXD),
-	.ESP_RTS_N(ESP_RTS_N),
-	.ESP_CTS_N(ESP_CTS_N),
+	// ESP32 SPI link
+	.ESP_SCLK(ESP_SCLK),
+	.ESP_CS_N(ESP_CS_N),
+	.ESP_MOSI(ESP_MOSI),
+	.ESP_MISO(ESP_MISO),
+	.ESP_ATTN(ESP_ATTN),
 
     	// debug outputs
     	.wb_debug()		// normally unconnected

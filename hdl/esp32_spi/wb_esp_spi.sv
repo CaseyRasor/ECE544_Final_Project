@@ -1,0 +1,651 @@
+/**
+ * @file	wb_esp_spi.sv
+ * @brief	Wishbone SPI-slave peripheral for an ESP32 Wi-Fi co-processor link
+ *
+ * @date	20-Nov-2026
+ * @version	1.0
+ *
+ * @detail
+ * The ESP32 is the SPI master (mode 0, MSB first) and the FPGA is the slave.
+ * The software interface matches the UART version (wb_esp): byte FIFOs in
+ * each direction, read and written by the MicroBlaze through the same
+ * TXDATA / RXDATA registers.  SPI has no flow control and only the master
+ * can start a transfer, so every transaction begins with a fixed 8-byte
+ * header exchange that carries the flow-control information instead:
+ *
+ * Transaction (CS# low ... CS# high), full duplex:
+ *
+ *   byte   MOSI (ESP32 -> FPGA)          MISO (FPGA -> ESP32)
+ *   ----   ---------------------------   ------------------------------------
+ *    0     CMD                           0xA5 (sync - check the link works)
+ *    1     0 (reserved)                  FLAGS
+ *    2     0 (reserved)                  RX_FREE[15:8]   bytes the FPGA can
+ *    3     0 (reserved)                  RX_FREE[7:0]    accept right now
+ *    4     MAILBOX[31:24]                TX_AVAIL[15:8]  bytes the FPGA has
+ *    5     MAILBOX[23:16]                TX_AVAIL[7:0]   queued for the ESP32
+ *    6     MAILBOX[15:8]                 USER[15:8]      software status word
+ *    7     MAILBOX[7:0]                  USER[7:0]       (ESP_USER register)
+ *    8..   payload in  (if CMD.WRITE)    payload out (if CMD.READ)
+ *
+ *   CMD    [0] WRITE   payload MOSI bytes go to the RX FIFO
+ *          [1] READ    payload MISO bytes come from the TX FIFO
+ *          [2] MAILBOX bytes 4-7 are stored in ESP_MAILBOX (and MBOX is set)
+ *          [7:3] reserved, send 0.  CMD = 0 is a status poll (8 bytes).
+ *   FLAGS  [0] TX_PENDING  TX_AVAIL != 0
+ *          [1] RX_EMPTY    the MicroBlaze has read everything sent so far
+ *          [2] OVERRUN     payload was dropped (RX FIFO full) - sticky until
+ *                          software clears it
+ *          [3] ATTN        state of the ESP_ATTN pin
+ *          [7:4] protocol version (1)
+ *
+ * RX_FREE / TX_AVAIL / FLAGS / USER are captured when CS# falls.  RX_FREE
+ * only grows until the ESP32 sends more, so the ESP32 can size each WRITE
+ * from the header it received in the previous transaction.  A READ returns
+ * at most the TX_AVAIL in its own header; payload beyond that reads as 0x00
+ * and nothing more is removed from the TX FIFO.  A TX byte
+ * is only removed once the ESP32 clocks its first bit, so ending a READ early
+ * never loses data.
+ *
+ * ESP_ATTN (FPGA -> ESP32, active high) is the "please talk to me" line,
+ * since the slave cannot start a transfer.  It is driven by CTRL.ATTN, or
+ * automatically while TX data is waiting when CTRL.ATTN_AUTO is set.
+ *
+ * Byte map (offsets from the peripheral base, 32-bit accesses only):
+ *   0x00 ESP_CTRL      RW  [0] RX_IRQ_EN
+ *                          [1] TX_IRQ_EN
+ *                          [2] XFER_IRQ_EN  interrupt on XFER_DONE
+ *                          [3] MBOX_IRQ_EN  interrupt on MBOX
+ *                          [4] RX_FLUSH     write 1 to empty the RX FIFO (self-clearing)
+ *                          [5] TX_FLUSH     write 1 to empty the TX FIFO (self-clearing)
+ *                          [6] ATTN         drive ESP_ATTN high
+ *                          [7] ATTN_AUTO    drive ESP_ATTN high while TX_AVAIL != 0
+ *   0x04 ESP_STATUS    RO  [0] RX_AVAIL     RX FIFO not empty
+ *                          [1] RX_FULL
+ *                          [2] TX_EMPTY     nothing queued for the ESP32
+ *                          [3] TX_FULL
+ *                          [4] CS_ACTIVE    a transaction is in progress
+ *                          [5] ATTN         state of the ESP_ATTN pin
+ *                          [7] IRQ          state of o_irq
+ *                          [8] RX_IRQ       RX interrupt condition (before enable)
+ *                          [9] TX_IRQ       TX interrupt condition (before enable)
+ *                      W1C [16] OVERRUN     payload byte received with RX FIFO full
+ *                      W1C [17] FRAG        CS# rose in the middle of a byte
+ *                      W1C [18] UNDERRUN    ESP_RXDATA32 read with fewer than 4 bytes
+ *                      W1C [19] XFER_DONE   a WRITE transaction with payload ended
+ *                      W1C [20] MBOX        the ESP32 wrote ESP_MAILBOX
+ *   0x08 ESP_USER      RW  [15:0] status word sent to the ESP32 in every header
+ *   0x0C ESP_LEVEL     RO  [15:0] bytes in RX FIFO, [31:16] bytes queued for TX
+ *   0x10 ESP_RXTHRESH  RW  [15:0] RX IRQ when RX level >= this     (reset 1)
+ *   0x14 ESP_MAILBOX   RO  [31:0] last mailbox word from the ESP32
+ *   0x18 ESP_TXTHRESH  RW  [15:0] TX IRQ when TX level <= this     (reset 0)
+ *   0x1C ESP_XFERCNT   RO  [15:0] completed transactions (wraps)
+ *   0x20 ESP_TXDATA    WO  [7:0]  queue one byte
+ *   0x24 ESP_TXDATA32  WO  [31:0] queue four bytes, [7:0] sent first
+ *   0x28 ESP_RXDATA    RO  read one byte: [7:0] data, [31] = 1 if the FIFO was
+ *                          empty (nothing removed)
+ *   0x2C ESP_RXDATA32  RO  read four bytes, first received in [7:0].  Only read
+ *                          when ESP_LEVEL shows >= 4 bytes; otherwise returns 0,
+ *                          removes nothing, and sets UNDERRUN.
+ *   0x30 ESP_ID        RO  32'h4553_5049 ("ESPI")
+ *   0x34 ESP_FIFOSZ    RO  [15:0] RX FIFO depth, [31:16] TX FIFO depth
+ *   0x38 ESP_LASTLEN   RO  payload bytes in the last WRITE transaction
+ *                          (including any dropped by OVERRUN)
+ *
+ * Bus notes (same as wb_esp):
+ *   - The request is captured on the one-cycle STB, and only one transaction
+ *     is outstanding.
+ *   - A write to TXDATA/TXDATA32 holds ACK until all its bytes are in the TX
+ *     FIFO, so a full FIFO stalls the CPU instead of losing data.  Software
+ *     that must not block can check ESP_LEVEL first.
+ *   - Writes ignore i_wb_sel; use 32-bit accesses (Xil_Out32 / Xil_In32).
+ *
+ * SPI timing: see esp_spi_slave.sv (v1.1: MISO changes on the falling edge).
+ * SCLK <= 20 MHz; start at 10 MHz.
+ */
+ // SPDX-License-Identifier: MIT
+
+`default_nettype wire
+
+module wb_esp_spi #(
+    parameter int RX_LG = 12,		// RX FIFO depth = 2**RX_LG bytes (4096), max 15
+    parameter int TX_LG = 10		// TX FIFO depth = 2**TX_LG bytes (1024), max 15
+) (
+    input  logic        i_clk,
+    input  logic        i_reset,
+
+    // Wishbone slave interface
+    input  logic        i_wb_cyc,
+    input  logic        i_wb_stb,
+    input  logic        i_wb_we,
+    input  logic [31:0] i_wb_addr,	// byte address (low 16 bits used)
+    input  logic [31:0] i_wb_data,
+    input  logic [3:0]  i_wb_sel,
+
+    output logic [31:0] o_wb_data,
+    output logic        o_wb_ack,
+
+    // ESP32 SPI pins (ESP32 is the master)
+    input  logic        ESP_SCLK,
+    input  logic        ESP_CS_N,
+    input  logic        ESP_MOSI,	// ESP32 -> FPGA
+    output logic        ESP_MISO,	// FPGA -> ESP32
+    output logic        ESP_ATTN,	// FPGA -> ESP32 attention request (active high)
+
+    // interrupt (level, active high)
+    output logic        o_irq
+);
+
+    //--------------------------------------------------------------------------
+    // Register map (local word addresses = byte offset >> 2)
+    //--------------------------------------------------------------------------
+    localparam logic [13:0] REG_CTRL      = 14'h0000;
+    localparam logic [13:0] REG_STATUS    = 14'h0001;
+    localparam logic [13:0] REG_USER      = 14'h0002;
+    localparam logic [13:0] REG_LEVEL     = 14'h0003;
+    localparam logic [13:0] REG_RXTHRESH  = 14'h0004;
+    localparam logic [13:0] REG_MAILBOX   = 14'h0005;
+    localparam logic [13:0] REG_TXTHRESH  = 14'h0006;
+    localparam logic [13:0] REG_XFERCNT   = 14'h0007;
+    localparam logic [13:0] REG_TXDATA    = 14'h0008;
+    localparam logic [13:0] REG_TXDATA32  = 14'h0009;
+    localparam logic [13:0] REG_RXDATA    = 14'h000A;
+    localparam logic [13:0] REG_RXDATA32  = 14'h000B;
+    localparam logic [13:0] REG_ID        = 14'h000C;
+    localparam logic [13:0] REG_FIFOSZ    = 14'h000D;
+    localparam logic [13:0] REG_LASTLEN   = 14'h000E;
+
+    localparam logic [31:0] ESP_ID_VALUE  = 32'h4553_5049;	// "ESPI"
+
+    // SPI header
+    localparam int          HDR_LEN       = 8;
+    localparam logic [7:0]  HDR_SYNC      = 8'hA5;
+    localparam logic [3:0]  PROTO_VER     = 4'd1;
+    localparam logic [7:0]  TX_FILL       = 8'h00;
+
+    localparam int CMD_WRITE   = 0;
+    localparam int CMD_READ    = 1;
+    localparam int CMD_MAILBOX = 2;
+
+    localparam int RX_DEPTH = 1 << RX_LG;
+    localparam int TX_DEPTH = 1 << TX_LG;
+
+    //--------------------------------------------------------------------------
+    // Signals
+    //--------------------------------------------------------------------------
+    logic [13:0] local_word_addr;
+    logic        wb_access;
+    logic        bus_busy;
+
+    // control / config registers
+    logic        ctrl_rx_irq_en;
+    logic        ctrl_tx_irq_en;
+    logic        ctrl_xfer_irq_en;
+    logic        ctrl_mbox_irq_en;
+    logic        ctrl_attn;
+    logic        ctrl_attn_auto;
+    logic        rx_flush;			// one-cycle pulses
+    logic        tx_flush;
+    logic [15:0] user_reg;
+    logic [15:0] rx_thresh;
+    logic [15:0] tx_thresh;
+
+    // sticky flags
+    logic        err_overrun;
+    logic        err_frag;
+    logic        err_underrun;
+    logic        xfer_done;
+    logic        mbox_flag;
+
+    // SPI engine
+    logic        spi_cs_active;
+    logic        spi_start, spi_end, spi_frag;
+    logic        spi_tx_load, spi_tx_commit;
+    logic        spi_rx_valid;
+    logic [7:0]  spi_rx_byte;
+    logic [7:0]  tx_next;			// byte the engine loads next
+
+    // transaction state
+    logic [3:0]  rx_idx;			// MOSI byte index, saturates at HDR_LEN
+    logic [3:0]  tx_idx;			// index of the byte in tx_next, saturates at HDR_LEN
+    logic [7:0]  cmd;
+    logic [23:0] mbox_sh;
+    logic [31:0] mailbox;
+    logic [31:0] wr_count;			// payload bytes in this WRITE
+    logic [31:0] last_len;
+    logic [15:0] xfer_cnt;
+    logic        loaded_from_hold;	// the byte now on the wire came from tx_hold
+    logic [15:0] rd_count;			// READ payload bytes loaded this transaction
+
+    // header snapshot (tracks live values while CS# is high)
+    logic [7:0]  snap_flags;
+    logic [15:0] snap_rx_free;
+    logic [15:0] snap_tx_avail;
+    logic [15:0] snap_user;
+
+    // TX FIFO + one-byte output stage (first-word-fall-through)
+    logic        tx_wr, tx_rd, tx_full, tx_empty;
+    logic [7:0]  tx_din, tx_dout;
+    logic [TX_LG:0] tx_level;
+    logic [7:0]  tx_hold;
+    logic        tx_hold_valid;
+    logic        tx_fetch;			// FIFO read in flight to tx_hold
+    logic        tx_pop;			// tx_hold consumed by the ESP32
+    logic [16:0] tx_avail;
+
+    // RX FIFO
+    logic        rx_wr, rx_rd, rx_full, rx_empty;
+    logic [7:0]  rx_dout;
+    logic [RX_LG:0] rx_level;
+    logic [16:0] rx_free;
+    logic        rx_payload;		// this MOSI byte is WRITE payload
+
+    // bus write -> TX FIFO sequencer
+    logic [2:0]  wpend_cnt;			// bytes still to push
+    logic [31:0] wpend_word;
+
+    // bus read <- RX FIFO sequencer
+    logic [2:0]  pop_left;			// pops still to issue
+    logic [2:0]  cap_left;			// bytes still to capture
+    logic [1:0]  cap_idx;
+    logic        cap_valid;			// rx_dout holds a popped byte this cycle
+    logic [31:0] rd_word;
+    logic [31:0] rd_word_next;
+
+    // interrupts
+    logic        rx_irq;
+    logic        tx_irq;
+
+    //--------------------------------------------------------------------------
+    // Address decode
+    //--------------------------------------------------------------------------
+    assign local_word_addr = i_wb_addr[15:2];
+    assign wb_access       = i_wb_cyc && i_wb_stb;
+    assign bus_busy        = (wpend_cnt != 0) || (pop_left != 0) || (cap_left != 0);
+
+    //--------------------------------------------------------------------------
+    // FIFO data paths driven by the bus sequencers
+    //--------------------------------------------------------------------------
+    assign tx_wr  = (wpend_cnt != 0) && !tx_full;
+    assign tx_din = wpend_word[7:0];
+
+    assign rx_rd  = (pop_left != 0);	// count is guaranteed: only this logic pops
+
+    always_comb begin
+        rd_word_next = rd_word;
+        rd_word_next[8*cap_idx +: 8] = rx_dout;
+    end
+
+    //--------------------------------------------------------------------------
+    // Wishbone register logic
+    //--------------------------------------------------------------------------
+    always_ff @(posedge i_clk) begin
+        if (i_reset) begin
+            o_wb_ack         <= 1'b0;
+            o_wb_data        <= 32'h0;
+            ctrl_rx_irq_en   <= 1'b0;
+            ctrl_tx_irq_en   <= 1'b0;
+            ctrl_xfer_irq_en <= 1'b0;
+            ctrl_mbox_irq_en <= 1'b0;
+            ctrl_attn        <= 1'b0;
+            ctrl_attn_auto   <= 1'b0;
+            rx_flush         <= 1'b0;
+            tx_flush         <= 1'b0;
+            user_reg         <= 16'h0;
+            rx_thresh        <= 16'd1;
+            tx_thresh        <= 16'd0;
+            err_overrun      <= 1'b0;
+            err_frag         <= 1'b0;
+            err_underrun     <= 1'b0;
+            xfer_done        <= 1'b0;
+            mbox_flag        <= 1'b0;
+            wpend_cnt        <= '0;
+            wpend_word       <= '0;
+            pop_left         <= '0;
+            cap_left         <= '0;
+            cap_idx          <= '0;
+            cap_valid        <= 1'b0;
+            rd_word          <= '0;
+        end
+        else begin
+            o_wb_ack  <= 1'b0;
+            rx_flush  <= 1'b0;
+            tx_flush  <= 1'b0;
+            cap_valid <= rx_rd;
+
+            // ---- write sequencer: one byte per cycle into the TX FIFO ----
+            if (tx_wr) begin
+                wpend_word <= {8'h00, wpend_word[31:8]};
+                wpend_cnt  <= wpend_cnt - 3'd1;
+                if (wpend_cnt == 3'd1)
+                    o_wb_ack <= 1'b1;
+            end
+
+            // ---- read sequencer: pop, then capture one cycle later ----
+            if (rx_rd)
+                pop_left <= pop_left - 3'd1;
+
+            if (cap_valid) begin
+                rd_word  <= rd_word_next;
+                cap_idx  <= cap_idx + 2'd1;
+                cap_left <= cap_left - 3'd1;
+                if (cap_left == 3'd1) begin
+                    o_wb_ack  <= 1'b1;
+                    o_wb_data <= rd_word_next;
+                end
+            end
+
+            // ---- new bus request ----
+            if (wb_access && !bus_busy) begin
+                if (i_wb_we) begin
+                    case (local_word_addr)
+                        REG_TXDATA: begin
+                            wpend_word <= {24'h0, i_wb_data[7:0]};
+                            wpend_cnt  <= 3'd1;
+                        end
+                        REG_TXDATA32: begin
+                            wpend_word <= i_wb_data;
+                            wpend_cnt  <= 3'd4;
+                        end
+                        default: begin
+                            o_wb_ack <= 1'b1;
+                            case (local_word_addr)
+                                REG_CTRL: begin
+                                    ctrl_rx_irq_en   <= i_wb_data[0];
+                                    ctrl_tx_irq_en   <= i_wb_data[1];
+                                    ctrl_xfer_irq_en <= i_wb_data[2];
+                                    ctrl_mbox_irq_en <= i_wb_data[3];
+                                    rx_flush         <= i_wb_data[4];
+                                    tx_flush         <= i_wb_data[5];
+                                    ctrl_attn        <= i_wb_data[6];
+                                    ctrl_attn_auto   <= i_wb_data[7];
+                                end
+                                REG_STATUS: begin
+                                    if (i_wb_data[16]) err_overrun  <= 1'b0;
+                                    if (i_wb_data[17]) err_frag     <= 1'b0;
+                                    if (i_wb_data[18]) err_underrun <= 1'b0;
+                                    if (i_wb_data[19]) xfer_done    <= 1'b0;
+                                    if (i_wb_data[20]) mbox_flag    <= 1'b0;
+                                end
+                                REG_USER:     user_reg  <= i_wb_data[15:0];
+                                REG_RXTHRESH: rx_thresh <= i_wb_data[15:0];
+                                REG_TXTHRESH: tx_thresh <= i_wb_data[15:0];
+                                default: ;	// read-only or unmapped - ignore
+                            endcase
+                        end
+                    endcase
+                end
+                else begin
+                    case (local_word_addr)
+                        REG_RXDATA: begin
+                            if (rx_empty) begin
+                                o_wb_ack  <= 1'b1;
+                                o_wb_data <= 32'h8000_0000;
+                            end
+                            else begin
+                                pop_left <= 3'd1;
+                                cap_left <= 3'd1;
+                                cap_idx  <= '0;
+                                rd_word  <= '0;
+                            end
+                        end
+                        REG_RXDATA32: begin
+                            if (rx_level < 4) begin
+                                o_wb_ack     <= 1'b1;
+                                o_wb_data    <= 32'h0;
+                                err_underrun <= 1'b1;
+                            end
+                            else begin
+                                pop_left <= 3'd4;
+                                cap_left <= 3'd4;
+                                cap_idx  <= '0;
+                                rd_word  <= '0;
+                            end
+                        end
+                        default: begin
+                            o_wb_ack <= 1'b1;
+                            case (local_word_addr)
+                                REG_CTRL:     o_wb_data <= {24'h0, ctrl_attn_auto, ctrl_attn,
+                                                            2'b00, ctrl_mbox_irq_en, ctrl_xfer_irq_en,
+                                                            ctrl_tx_irq_en, ctrl_rx_irq_en};
+                                REG_STATUS:   o_wb_data <= {11'h0, mbox_flag, xfer_done,
+                                                            err_underrun, err_frag, err_overrun,
+                                                            6'h0, tx_irq, rx_irq,
+                                                            o_irq, 1'b0, ESP_ATTN, spi_cs_active,
+                                                            tx_full, (tx_avail == 0), rx_full, !rx_empty};
+                                REG_USER:     o_wb_data <= {16'h0, user_reg};
+                                REG_LEVEL:    o_wb_data <= {tx_avail[15:0], 16'(rx_level)};
+                                REG_RXTHRESH: o_wb_data <= {16'h0, rx_thresh};
+                                REG_MAILBOX:  o_wb_data <= mailbox;
+                                REG_TXTHRESH: o_wb_data <= {16'h0, tx_thresh};
+                                REG_XFERCNT:  o_wb_data <= {16'h0, xfer_cnt};
+                                REG_ID:       o_wb_data <= ESP_ID_VALUE;
+                                REG_FIFOSZ:   o_wb_data <= {16'(TX_DEPTH), 16'(RX_DEPTH)};
+                                REG_LASTLEN:  o_wb_data <= last_len;
+                                default:      o_wb_data <= 32'h0;
+                            endcase
+                        end
+                    endcase
+                end
+            end
+
+            // ---- SPI events (placed last so a new event wins over a clear) ----
+            if (spi_rx_valid && rx_payload && rx_full)        err_overrun <= 1'b1;
+            if (spi_frag)                                     err_frag    <= 1'b1;
+            if (spi_end && cmd[CMD_WRITE] && (wr_count != 0)) xfer_done   <= 1'b1;
+            if (spi_rx_valid && (rx_idx == 4'd7) && cmd[CMD_MAILBOX])
+                                                              mbox_flag   <= 1'b1;
+        end
+    end
+
+    //--------------------------------------------------------------------------
+    // SPI byte engine
+    //--------------------------------------------------------------------------
+    esp_spi_slave u_spi (
+        .i_clk       (i_clk),
+        .i_rst       (i_reset),
+        .i_sclk      (ESP_SCLK),
+        .i_cs_n      (ESP_CS_N),
+        .i_mosi      (ESP_MOSI),
+        .o_miso      (ESP_MISO),
+        .i_tx_byte   (tx_next),
+        .o_cs_active (spi_cs_active),
+        .o_start     (spi_start),
+        .o_end       (spi_end),
+        .o_frag      (spi_frag),
+        .o_tx_load   (spi_tx_load),
+        .o_tx_commit (spi_tx_commit),
+        .o_rx_valid  (spi_rx_valid),
+        .o_rx_byte   (spi_rx_byte)
+    );
+
+    //--------------------------------------------------------------------------
+    // Header snapshot: follows the live values while CS# is high and freezes
+    // for the duration of a transaction.
+    //--------------------------------------------------------------------------
+    assign rx_free  = 17'(RX_DEPTH) - 17'(rx_level);
+    assign tx_avail = 17'(tx_level) + 17'(tx_hold_valid) + 17'(tx_fetch);
+
+    always_ff @(posedge i_clk) begin
+        if (i_reset) begin
+            snap_flags    <= '0;
+            snap_rx_free  <= '0;
+            snap_tx_avail <= '0;
+            snap_user     <= '0;
+        end
+        else if (!spi_cs_active) begin
+            snap_flags    <= {PROTO_VER, ESP_ATTN, err_overrun, rx_empty, (tx_avail != 0)};
+            snap_rx_free  <= (rx_free  > 17'hFFFF) ? 16'hFFFF : rx_free[15:0];
+            snap_tx_avail <= (tx_avail > 17'hFFFF) ? 16'hFFFF : tx_avail[15:0];
+            snap_user     <= user_reg;
+        end
+    end
+
+    //--------------------------------------------------------------------------
+    // MISO byte selection.  READ payload is limited to the TX_AVAIL sent in
+    // this transaction's header, so bytes queued by software mid-transaction
+    // are never mixed in after filler bytes.
+    //--------------------------------------------------------------------------
+    logic tx_from_hold;
+    assign tx_from_hold = cmd[CMD_READ] && tx_hold_valid && (rd_count < snap_tx_avail);
+
+    always_comb begin
+        if (!spi_cs_active)
+            tx_next = HDR_SYNC;
+        else begin
+            case (tx_idx)
+                4'd0:    tx_next = HDR_SYNC;
+                4'd1:    tx_next = snap_flags;
+                4'd2:    tx_next = snap_rx_free[15:8];
+                4'd3:    tx_next = snap_rx_free[7:0];
+                4'd4:    tx_next = snap_tx_avail[15:8];
+                4'd5:    tx_next = snap_tx_avail[7:0];
+                4'd6:    tx_next = snap_user[15:8];
+                4'd7:    tx_next = snap_user[7:0];
+                default: tx_next = tx_from_hold ? tx_hold : TX_FILL;
+            endcase
+        end
+    end
+
+    //--------------------------------------------------------------------------
+    // Transaction state
+    //--------------------------------------------------------------------------
+    assign rx_payload = (rx_idx == 4'(HDR_LEN)) && cmd[CMD_WRITE];
+
+    always_ff @(posedge i_clk) begin
+        if (i_reset) begin
+            rx_idx           <= '0;
+            tx_idx           <= '0;
+            cmd              <= '0;
+            mbox_sh          <= '0;
+            mailbox          <= '0;
+            wr_count         <= '0;
+            last_len         <= '0;
+            xfer_cnt         <= '0;
+            loaded_from_hold <= 1'b0;
+            rd_count         <= '0;
+        end
+        else begin
+            if (spi_start) begin
+                rx_idx   <= '0;
+                cmd      <= '0;
+                wr_count <= '0;
+                rd_count <= '0;
+            end
+            else if (spi_rx_valid) begin
+                if (rx_idx != 4'(HDR_LEN))
+                    rx_idx <= rx_idx + 4'd1;
+
+                case (rx_idx)
+                    4'd0: cmd <= spi_rx_byte;
+                    4'd4, 4'd5, 4'd6: mbox_sh <= {mbox_sh[15:0], spi_rx_byte};
+                    4'd7: if (cmd[CMD_MAILBOX]) mailbox <= {mbox_sh, spi_rx_byte};
+                    default: ;
+                endcase
+
+                if (rx_payload)
+                    wr_count <= wr_count + 32'd1;
+            end
+
+            // the start strobe is also a load strobe (byte 0 was preloaded)
+            if (!spi_cs_active)
+                tx_idx <= '0;
+            else if (spi_tx_load) begin
+                if (tx_idx != 4'(HDR_LEN))
+                    tx_idx <= tx_idx + 4'd1;
+                loaded_from_hold <= (tx_idx == 4'(HDR_LEN)) && tx_from_hold;
+                if ((tx_idx == 4'(HDR_LEN)) && (rd_count != 16'hFFFF))
+                    rd_count <= rd_count + 16'd1;
+            end
+
+            if (spi_end) begin
+                xfer_cnt         <= xfer_cnt + 16'd1;
+                loaded_from_hold <= 1'b0;
+                if (cmd[CMD_WRITE] && (wr_count != 0))
+                    last_len <= wr_count;
+            end
+        end
+    end
+
+    //--------------------------------------------------------------------------
+    // FIFOs
+    //--------------------------------------------------------------------------
+    assign rx_wr = spi_rx_valid && rx_payload && !rx_full;	// dropped (OVERRUN) when full
+
+    lcd_fifo #(
+        .W  (8),
+        .LG (TX_LG)
+    ) u_tx_fifo (
+        .i_clk   (i_clk),
+        .i_rst   (i_reset),
+        .i_clr   (tx_flush),
+        .i_wr    (tx_wr),
+        .i_din   (tx_din),
+        .i_rd    (tx_rd),
+        .o_dout  (tx_dout),
+        .o_full  (tx_full),
+        .o_empty (tx_empty),
+        .o_level (tx_level)
+    );
+
+    lcd_fifo #(
+        .W  (8),
+        .LG (RX_LG)
+    ) u_rx_fifo (
+        .i_clk   (i_clk),
+        .i_rst   (i_reset),
+        .i_clr   (rx_flush),
+        .i_wr    (rx_wr),
+        .i_din   (spi_rx_byte),
+        .i_rd    (rx_rd),
+        .o_dout  (rx_dout),
+        .o_full  (rx_full),
+        .o_empty (rx_empty),
+        .o_level (rx_level)
+    );
+
+    //--------------------------------------------------------------------------
+    // TX output stage: keeps the next byte for the ESP32 in tx_hold so it can
+    // be shown on MISO without a FIFO read in the critical path.  The byte is
+    // removed when the ESP32 clocks its first bit (commit).
+    //--------------------------------------------------------------------------
+    assign tx_pop = spi_tx_commit && loaded_from_hold && tx_hold_valid;
+    assign tx_rd  = !tx_empty && !tx_fetch && (!tx_hold_valid || tx_pop);
+
+    always_ff @(posedge i_clk) begin
+        if (i_reset || tx_flush) begin
+            tx_hold_valid <= 1'b0;
+            tx_fetch      <= 1'b0;
+            tx_hold       <= '0;
+        end
+        else begin
+            tx_fetch <= tx_rd;
+            if (tx_fetch) begin
+                tx_hold       <= tx_dout;
+                tx_hold_valid <= 1'b1;
+            end
+            else if (tx_pop)
+                tx_hold_valid <= 1'b0;
+        end
+    end
+
+    //--------------------------------------------------------------------------
+    // Attention output
+    //--------------------------------------------------------------------------
+    always_ff @(posedge i_clk) begin
+        if (i_reset)
+            ESP_ATTN <= 1'b0;
+        else
+            ESP_ATTN <= ctrl_attn || (ctrl_attn_auto && (tx_avail != 0));
+    end
+
+    //--------------------------------------------------------------------------
+    // Interrupt
+    //--------------------------------------------------------------------------
+    assign rx_irq = !rx_empty && (32'(rx_level) >= 32'(rx_thresh));
+    assign tx_irq = (32'(tx_avail) <= 32'(tx_thresh));
+    assign o_irq  = (ctrl_rx_irq_en   && rx_irq)    ||
+                    (ctrl_tx_irq_en   && tx_irq)    ||
+                    (ctrl_xfer_irq_en && xfer_done) ||
+                    (ctrl_mbox_irq_en && mbox_flag);
+
+endmodule: wb_esp_spi
