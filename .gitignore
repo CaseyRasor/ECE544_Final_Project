@@ -75,7 +75,3 @@ desktop.ini
 # ---- Flash boot outputs (rebuilt by scripts/make_flash_mcs.tcl) --------------
 /flash/
 
-# ---- Teammate's ESP32 uploader: separate git repo, cloned in place -----------
-# Clone it into PlatformIO/ yourself (see README).  Tracking it here would only
-# add an empty gitlink with no URL.
-/PlatformIO/ESP32-image-uploader/
