@@ -501,6 +501,10 @@ drv_info:
     driver: gpio
     ip_name: axi_gpio
     path: C:\AMDDesignTools\2026.1\Vitis\data\embeddedsw\XilinxProcessorIPLib\drivers\gpio_v4_13
+  axi_quad_spi_0:
+    driver: spi
+    ip_name: axi_quad_spi
+    path: C:\AMDDesignTools\2026.1\Vitis\data\embeddedsw\XilinxProcessorIPLib\drivers\spi_v4_16
   axi_timer_0:
     driver: tmrctr
     ip_name: axi_timer

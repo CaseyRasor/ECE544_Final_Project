@@ -58,6 +58,21 @@
         "qemuArgsFile": "",
         "pmcQemuArgsFile": "",
         "isBSPGenReq": false
+      },
+      {
+        "name": "standalone_microblaze_0",
+        "displayName": "standalone_microblaze_0",
+        "processor": "microblaze_0",
+        "cpuType": "microblaze",
+        "cpuInstance": "microblaze_0",
+        "os": "standalone",
+        "architecture": "UNKNOWN_ARCH",
+        "appTemplate": "empty_application",
+        "isBootDomain": false,
+        "qemuData": "",
+        "qemuArgsFile": "",
+        "pmcQemuArgsFile": "",
+        "isBSPGenReq": false
       }
     ],
     "emptyToolchainConfiguration": []

@@ -9,11 +9,18 @@
  *   /img <n>     send one image
  * in the ESP32 serial monitor.
  *
- * IMAGE protocol (must match PlatformIO/ESP32_bridge/src/main.c):
- *   1. ESP32 mailbox 0x02IILL00: II = image index, LL = expected class
- *      (0 bird, 1 cat, 2 dog, 3 horse, 0xFF unknown).
+ * Also works with the Wi-Fi web uploader (PlatformIO/ESP32-image-uploader),
+ * which can send RGB565 or RGB888.
+ *
+ * IMAGE protocol (must match PlatformIO/ESP32_bridge/src/main.c and
+ * PlatformIO/ESP32-image-uploader/src/SpiLink.cpp):
+ *   1. ESP32 mailbox 0x02IILLDD: II = image index, LL = expected class
+ *      (0 bird, 1 cat, 2 dog, 3 horse, 0xFF unknown), DD = pixel depth:
+ *      0 (legacy RGB565), 16 (RGB565) or 24 (RGB888).
  *   2. This app sets STATUS_IMAGE in the user status word when it is ready.
- *   3. The ESP32 WRITEs 204,800 bytes: RGB565, high byte first, row-major.
+ *      STATUS_RGB888 (0x0008) is always set to advertise RGB888 support.
+ *   3. The ESP32 WRITEs 204,800 RGB565 bytes (high byte first) or 307,200
+ *      RGB888 bytes (R, G, B, no alpha), row-major.
  *   4. This app clears STATUS_IMAGE and replies
  *        "IMAGE <II> <bytes> bytes crc32=<hex>\r\n"
  *      then classifies the image and replies
@@ -22,6 +29,7 @@
  *      the next mailbox (the ESP32 waits for STATUS_IMAGE meanwhile).
  *
  * Streaming: the LCD window is set to the image area once, then each 640-byte
+ * (RGB565) or 960-byte (RGB888)
  * row is read from the link and written to the LCD as it arrives, so no frame
  * buffer is needed.  Flow control is automatic: when the LCD FIFO is full its
  * bus ACK waits, this task stops reading, the link RX FIFO fills, and the
@@ -79,7 +87,7 @@
 
 #define IMG_W               320U
 #define IMG_H               320U
-#define IMG_ROW_BYTES       (IMG_W * 2U)
+#define IMG_ROW_BYTES       (IMG_W * 3U)                    /* maximum: RGB888 */
 #define CNN_W               64U
 #define CNN_BLOCK           (IMG_W / CNN_W)                 /* 5 */
 #define CNN_ID_VALUE        0x434E4E33U                     /* "CNN3" */
@@ -104,6 +112,7 @@
 /* ESP32 link: must match PlatformIO/ESP32_bridge/src/main.c */
 #define STATUS_READY        0x0001U
 #define STATUS_IMAGE        0x0004U
+#define STATUS_RGB888       0x0008U         /* capability, always advertised */
 #define MBOX_CMD(w)         ((w) >> 24)
 #define MBOX_IMAGE          0x02U
 
@@ -380,17 +389,27 @@ static bool cnn_init(void)
     return true;
 }
 
-/* Add one RGB565 row to the 5x5 block sums; emit a CNN row every 5th image row. */
-static void downscale_row(u32 row)
+/*
+ * Add one image row to the 5x5 block sums; emit a CNN row every 5th image row.
+ * RGB888 rows are summed from the raw received bytes (full precision); only the
+ * LCD copy in row_px is quantized.  RGB565 rows expand 5/6-bit channels to 8 bits.
+ */
+static void downscale_row(u32 row, u32 depth)
 {
     u32 bx = 0, sub = 0;
 
     for (u32 x = 0; x < IMG_W; x++) {
-        u32 p  = row_px[x];
-        u32 r5 = p >> 11, g6 = (p >> 5) & 0x3FU, b5 = p & 0x1FU;
-        acc_r[bx] += (u16)((r5 << 3) | (r5 >> 2));
-        acc_g[bx] += (u16)((g6 << 2) | (g6 >> 4));
-        acc_b[bx] += (u16)((b5 << 3) | (b5 >> 2));
+        if (depth == 24U) {
+            acc_r[bx] += row_bytes[3U * x];
+            acc_g[bx] += row_bytes[3U * x + 1U];
+            acc_b[bx] += row_bytes[3U * x + 2U];
+        } else {
+            u32 p  = row_px[x];
+            u32 r5 = p >> 11, g6 = (p >> 5) & 0x3FU, b5 = p & 0x1FU;
+            acc_r[bx] += (u16)((r5 << 3) | (r5 >> 2));
+            acc_g[bx] += (u16)((g6 << 2) | (g6 >> 4));
+            acc_b[bx] += (u16)((b5 << 3) | (b5 >> 2));
+        }
         if (++sub == CNN_BLOCK) { sub = 0; bx++; }
     }
 
@@ -426,8 +445,10 @@ static void cnn_load_row(u32 by)
 
 /* ---------------- one image ---------------- */
 
-static void receive_image(u32 index, u32 label)
+static void receive_image(u32 index, u32 label, u32 depth)
 {
+    /* Bytes per row on the wire: 640 (RGB565) or 960 (RGB888), no padding. */
+    const u32 row_length = IMG_W * (depth == 24U ? 3U : 2U);
     u32 crc = 0xFFFFFFFFU;
     u32 got = 0;
     u32 row;
@@ -455,23 +476,32 @@ static void receive_image(u32 index, u32 label)
     /* Stopwatch starts as the FPGA tells the ESP32 to send the image. */
     stopwatch_init();
     u32 t_start = stopwatch_now();
-    MBWB_ESPSPI_setUserStatus(STATUS_READY | STATUS_IMAGE);
+    MBWB_ESPSPI_setUserStatus(STATUS_READY | STATUS_IMAGE | STATUS_RGB888);
 
     for (row = 0; row < IMG_H; row++) {
-        if (!read_exact(row_bytes, IMG_ROW_BYTES, &got)) {
+        if (!read_exact(row_bytes, row_length, &got)) {
             ok = false;
             break;
         }
         u32 ta = stopwatch_now();
-        crc = crc_update(crc, row_bytes, IMG_ROW_BYTES);
+        crc = crc_update(crc, row_bytes, row_length);   /* CRC over the raw wire bytes */
         u32 tb = stopwatch_now();
-        for (u32 x = 0; x < IMG_W; x++) {
-            row_px[x] = (u16)((row_bytes[2U * x] << 8) | row_bytes[2U * x + 1U]);
+        if (depth == 24U) {
+            /* LCD copy only: RGB888 -> RGB565.  CRC and CNN use the raw bytes. */
+            for (u32 x = 0; x < IMG_W; x++) {
+                const u8 *rgb = &row_bytes[3U * x];
+                row_px[x] = (u16)(((u32)(rgb[0] >> 3) << 11) |
+                                  ((u32)(rgb[1] >> 2) << 5) | (rgb[2] >> 3));
+            }
+        } else {
+            for (u32 x = 0; x < IMG_W; x++) {
+                row_px[x] = (u16)((row_bytes[2U * x] << 8) | row_bytes[2U * x + 1U]);
+            }
         }
         u32 tc = stopwatch_now();
         if (lcd_ok) MBWB_LCD_writePixels(row_px, IMG_W);
         u32 td = stopwatch_now();
-        downscale_row(row);
+        downscale_row(row, depth);
         u32 te = stopwatch_now();
         /* Every 5th image row completes a CNN row: send it to the CNN now,
          * while the rest of the image is still arriving and being drawn. */
@@ -485,7 +515,7 @@ static void receive_image(u32 index, u32 label)
     }
 
     u32 t_rx = stopwatch_now();
-    MBWB_ESPSPI_setUserStatus(STATUS_READY);
+    MBWB_ESPSPI_setUserStatus(STATUS_READY | STATUS_RGB888);
 
     if (!ok) {
         /* Partial rows were not CRC'd; report what arrived and drop any stragglers. */
@@ -658,14 +688,23 @@ static void image_task(void *unused)
     MBWB_ESPSPI_clearErrors(MBWB_ESPSPI_ERR_ALL);
     MBWB_ESPSPI_setAttentionAuto(true);         /* polled mode: no link interrupt */
     stopwatch_init();
-    MBWB_ESPSPI_setUserStatus(STATUS_READY);
+    MBWB_ESPSPI_setUserStatus(STATUS_READY | STATUS_RGB888);
     reply("FPGA image app ready\r\n");
     xil_printf("ESP32 link  ready - type /img all in the ESP32 serial monitor\r\n");
 
     for (;;) {
         if (MBWB_ESPSPI_getMailbox(&mailbox)) {
             if (MBOX_CMD(mailbox) == MBOX_IMAGE) {
-                receive_image((mailbox >> 16) & 0xFFU, (mailbox >> 8) & 0xFFU);
+                /* Low mailbox byte = pixel depth.  The original sender leaves
+                 * it 0 (RGB565); unsupported values start no receive. */
+                u32 depth = mailbox & 0xFFU;
+                if (depth == 0U) depth = 16U;
+                if (depth != 16U && depth != 24U) {
+                    xil_printf("[mailbox] 0x%08x unsupported depth\r\n", (unsigned)mailbox);
+                    reply("IMAGE error unsupported depth\r\n");
+                    continue;
+                }
+                receive_image((mailbox >> 16) & 0xFFU, (mailbox >> 8) & 0xFFU, depth);
                 continue;
             }
             xil_printf("[mailbox] 0x%08x ignored\r\n", (unsigned)mailbox);

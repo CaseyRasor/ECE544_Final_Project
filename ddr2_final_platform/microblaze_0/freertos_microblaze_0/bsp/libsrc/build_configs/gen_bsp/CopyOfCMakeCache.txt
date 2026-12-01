@@ -549,6 +549,15 @@ proc_compiler_flags:STRING=  -mlittle-endian -mxl-pattern-compare -mxl-soft-mul 
 //Extra Compiler Flags used in BSP and library generation
 proc_extra_compiler_flags:STRING= -O2 -g -ffunction-sections -fdata-sections -Wall -Wextra -fno-tree-loop-distribute-patterns
 
+//Value Computed by CMake
+spi_BINARY_DIR:STATIC=C:/Users/casey/Vivado/final_project/ddr2_final_platform/microblaze_0/freertos_microblaze_0/bsp/libsrc/build_configs/gen_bsp/libsrc/spi/src
+
+//Value Computed by CMake
+spi_IS_TOP_LEVEL:STATIC=OFF
+
+//Value Computed by CMake
+spi_SOURCE_DIR:STATIC=C:/Users/casey/Vivado/final_project/ddr2_final_platform/microblaze_0/freertos_microblaze_0/bsp/libsrc/spi/src
+
 //This option is not supported in the Unified Vitis IDE in this
 // version. Change to the classic IDE if you want to use this option
 standalone_enable_sw_intrusive_profiling:STRING=None
@@ -722,7 +731,7 @@ CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO-ADVANCED:INTERNAL=1
 //ADVANCED property for variable: CMAKE_NM
 CMAKE_NM-ADVANCED:INTERNAL=1
 //number of local generators
-CMAKE_NUMBER_OF_MAKEFILES:INTERNAL=22
+CMAKE_NUMBER_OF_MAKEFILES:INTERNAL=23
 //ADVANCED property for variable: CMAKE_OBJCOPY
 CMAKE_OBJCOPY-ADVANCED:INTERNAL=1
 //ADVANCED property for variable: CMAKE_OBJDUMP

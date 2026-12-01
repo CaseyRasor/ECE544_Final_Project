@@ -64,3 +64,18 @@ desktop.ini
 
 # CNN .mem files copied next to the simulation by sim/run_sim.bat
 /sim/*.mem
+
+# ---- Vitis platform: intermediate BSP build tree -----------------------------
+# Apps link against bsp/lib/*.a and bsp/include/, not this CMake build tree.
+# (The freertos domain's copy was committed earlier; ignoring only stops new
+#  files being added. Untrack it with git rm -r --cached if wanted.)
+/ddr2_final_platform/microblaze_0/*/bsp/libsrc/build_configs/
+*.obj
+
+# ---- Flash boot outputs (rebuilt by scripts/make_flash_mcs.tcl) --------------
+/flash/
+
+# ---- Teammate's ESP32 uploader: separate git repo, cloned in place -----------
+# Clone it into PlatformIO/ yourself (see README).  Tracking it here would only
+# add an empty gitlink with no URL.
+/PlatformIO/ESP32-image-uploader/

@@ -11,6 +11,7 @@
 		"C:/Users/casey/Vivado/final_project/ddr2_final_platform/microblaze_0/freertos_microblaze_0/bsp/libsrc/build_configs/gen_bsp/libsrc/common/src/cmake_install.cmake",
 		"C:/Users/casey/Vivado/final_project/ddr2_final_platform/microblaze_0/freertos_microblaze_0/bsp/libsrc/build_configs/gen_bsp/libsrc/gpio/src/cmake_install.cmake",
 		"C:/Users/casey/Vivado/final_project/ddr2_final_platform/microblaze_0/freertos_microblaze_0/bsp/libsrc/build_configs/gen_bsp/libsrc/intc/src/cmake_install.cmake",
+		"C:/Users/casey/Vivado/final_project/ddr2_final_platform/microblaze_0/freertos_microblaze_0/bsp/libsrc/build_configs/gen_bsp/libsrc/spi/src/cmake_install.cmake",
 		"C:/Users/casey/Vivado/final_project/ddr2_final_platform/microblaze_0/freertos_microblaze_0/bsp/libsrc/build_configs/gen_bsp/libsrc/tmrctr/src/cmake_install.cmake",
 		"C:/Users/casey/Vivado/final_project/ddr2_final_platform/microblaze_0/freertos_microblaze_0/bsp/libsrc/build_configs/gen_bsp/libsrc/uartlite/src/cmake_install.cmake",
 		"C:/Users/casey/Vivado/final_project/ddr2_final_platform/microblaze_0/freertos_microblaze_0/bsp/libsrc/build_configs/gen_bsp/libsrc/xiltimer/src/cmake_install.cmake",

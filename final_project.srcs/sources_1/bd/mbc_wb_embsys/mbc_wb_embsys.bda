@@ -450,6 +450,42 @@
             },
             "V17": {
                 "VT": "AC",
+                "BA": "0x44A00000",
+                "HA": "0x44A0FFFF",
+                "BP": "C_BASEADDR",
+                "HP": "C_HIGHADDR",
+                "MA": "Data",
+                "MX": "/microblaze_0",
+                "MI": "M_AXI_DP",
+                "MS": "SEG_axi_quad_spi_0_Reg",
+                "MV": "xilinx.com:ip:microblaze:11.0",
+                "SX": "/axi_quad_spi_0",
+                "SI": "AXI_LITE",
+                "SS": "Reg",
+                "SV": "xilinx.com:ip:axi_quad_spi:3.2",
+                "TM": "data",
+                "TU": "register"
+            },
+            "V18": {
+                "VT": "AC",
+                "BA": "0x44A00000",
+                "HA": "0x44A0FFFF",
+                "BP": "C_BASEADDR",
+                "HP": "C_HIGHADDR",
+                "MA": "Instruction",
+                "MX": "/microblaze_0",
+                "MI": "M_AXI_IC",
+                "MS": "SEG_axi_quad_spi_0_Reg",
+                "MV": "xilinx.com:ip:microblaze:11.0",
+                "SX": "/axi_quad_spi_0",
+                "SI": "AXI_LITE",
+                "SS": "Reg",
+                "SV": "xilinx.com:ip:axi_quad_spi:3.2",
+                "TM": "instruction",
+                "TU": "register"
+            },
+            "V19": {
+                "VT": "AC",
                 "BA": "0x80000000",
                 "HA": "0x8007FFFF",
                 "BP": "C_BASEADDR",
@@ -466,7 +502,7 @@
                 "TM": "data",
                 "TU": "register"
             },
-            "V18": {
+            "V20": {
                 "VT": "AC",
                 "BA": "0x80000000",
                 "HA": "0x8007FFFF",
@@ -484,7 +520,7 @@
                 "TM": "instruction",
                 "TU": "register"
             },
-            "V19": {
+            "V21": {
                 "VT": "AC",
                 "BA": "0x88000000",
                 "HA": "0x8FFFFFFF",
@@ -503,7 +539,7 @@
                 "TM": "data",
                 "TU": "memory"
             },
-            "V20": {
+            "V22": {
                 "VT": "AC",
                 "BA": "0x88000000",
                 "HA": "0x8FFFFFFF",
@@ -619,6 +655,16 @@
             },
             {
                 "src": "V20",
+                "trg": "V2",
+                "EH": "2"
+            },
+            {
+                "src": "V21",
+                "trg": "V2",
+                "EH": "2"
+            },
+            {
+                "src": "V22",
                 "trg": "V2",
                 "EH": "2"
             }

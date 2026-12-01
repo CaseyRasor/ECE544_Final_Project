@@ -1,7 +1,7 @@
 {
   "design": {
     "design_info": {
-      "boundary_crc": "0xED560BC57AE13E44",
+      "boundary_crc": "0x6318FA1242B01CA8",
       "device": "xc7a100tcsg324-1",
       "gen_directory": "../../../../final_project.gen/sources_1/bd/mbc_wb_embsys",
       "name": "mbc_wb_embsys",
@@ -30,7 +30,8 @@
       "axlite2wbsp_0": "",
       "axi_gpio_0": "",
       "mig_7series_0": "",
-      "rst_mig_7series_0_81M": ""
+      "rst_mig_7series_0_81M": "",
+      "axi_quad_spi_0": ""
     },
     "interface_ports": {
       "usb_uart": {
@@ -232,6 +233,83 @@
             "right": "0"
           }
         }
+      },
+      "qspi_flash": {
+        "mode": "Master",
+        "vlnv_bus_definition": "xilinx.com:interface:spi:1.0",
+        "vlnv": "xilinx.com:interface:spi_rtl:1.0",
+        "hdl_attributes": {
+          "LOCKED": {
+            "value": "FALSE",
+            "value_src": "default"
+          }
+        },
+        "port_maps": {
+          "IO0_I": {
+            "physical_name": "qspi_flash_io0_i",
+            "direction": "I"
+          },
+          "IO0_O": {
+            "physical_name": "qspi_flash_io0_o",
+            "direction": "O"
+          },
+          "IO0_T": {
+            "physical_name": "qspi_flash_io0_t",
+            "direction": "O"
+          },
+          "IO1_I": {
+            "physical_name": "qspi_flash_io1_i",
+            "direction": "I"
+          },
+          "IO1_O": {
+            "physical_name": "qspi_flash_io1_o",
+            "direction": "O"
+          },
+          "IO1_T": {
+            "physical_name": "qspi_flash_io1_t",
+            "direction": "O"
+          },
+          "IO2_I": {
+            "physical_name": "qspi_flash_io2_i",
+            "direction": "I"
+          },
+          "IO2_O": {
+            "physical_name": "qspi_flash_io2_o",
+            "direction": "O"
+          },
+          "IO2_T": {
+            "physical_name": "qspi_flash_io2_t",
+            "direction": "O"
+          },
+          "IO3_I": {
+            "physical_name": "qspi_flash_io3_i",
+            "direction": "I"
+          },
+          "IO3_O": {
+            "physical_name": "qspi_flash_io3_o",
+            "direction": "O"
+          },
+          "IO3_T": {
+            "physical_name": "qspi_flash_io3_t",
+            "direction": "O"
+          },
+          "SS_I": {
+            "physical_name": "qspi_flash_ss_i",
+            "direction": "I",
+            "left": "0",
+            "right": "0"
+          },
+          "SS_O": {
+            "physical_name": "qspi_flash_ss_o",
+            "direction": "O",
+            "left": "0",
+            "right": "0"
+          },
+          "SS_T": {
+            "physical_name": "qspi_flash_ss_t",
+            "direction": "O"
+          }
+        }
       }
     },
     "ports": {
@@ -355,6 +433,31 @@
           },
           "FREQ_HZ": {
             "value": "200000000"
+          },
+          "FREQ_TOLERANCE_HZ": {
+            "value": "0",
+            "value_src": "default"
+          },
+          "INSERT_VIP": {
+            "value": "0",
+            "value_src": "default"
+          },
+          "PHASE": {
+            "value": "0.0",
+            "value_src": "default"
+          }
+        }
+      },
+      "spi_clk": {
+        "type": "clk",
+        "direction": "I",
+        "parameters": {
+          "CLK_DOMAIN": {
+            "value": "mbc_wb_embsys_spi_clk",
+            "value_src": "default"
+          },
+          "FREQ_HZ": {
+            "value": "50000000"
           },
           "FREQ_TOLERANCE_HZ": {
             "value": "0",
@@ -804,7 +907,7 @@
             "value": "2"
           },
           "NUM_MI": {
-            "value": "8"
+            "value": "9"
           },
           "NUM_SI": {
             "value": "3"
@@ -831,11 +934,12 @@
               "M04_AXI",
               "M05_AXI",
               "M06_AXI",
-              "M07_AXI"
+              "M07_AXI",
+              "M08_AXI"
             ],
             "bd_attributes": {
               "BRIDGES": {
-                "value": "M00_AXI:M01_AXI:M02_AXI:M03_AXI:M04_AXI:M05_AXI:M06_AXI:M07_AXI",
+                "value": "M00_AXI:M01_AXI:M02_AXI:M03_AXI:M04_AXI:M05_AXI:M06_AXI:M07_AXI:M08_AXI",
                 "value_src": "auto"
               },
               "TYPE": {
@@ -864,11 +968,12 @@
               "M04_AXI",
               "M05_AXI",
               "M06_AXI",
-              "M07_AXI"
+              "M07_AXI",
+              "M08_AXI"
             ],
             "bd_attributes": {
               "BRIDGES": {
-                "value": "M00_AXI:M01_AXI:M02_AXI:M03_AXI:M04_AXI:M05_AXI:M06_AXI:M07_AXI",
+                "value": "M00_AXI:M01_AXI:M02_AXI:M03_AXI:M04_AXI:M05_AXI:M06_AXI:M07_AXI:M08_AXI",
                 "value_src": "auto"
               },
               "TYPE": {
@@ -897,11 +1002,12 @@
               "M04_AXI",
               "M05_AXI",
               "M06_AXI",
-              "M07_AXI"
+              "M07_AXI",
+              "M08_AXI"
             ],
             "bd_attributes": {
               "BRIDGES": {
-                "value": "M00_AXI:M01_AXI:M02_AXI:M03_AXI:M04_AXI:M05_AXI:M06_AXI:M07_AXI",
+                "value": "M00_AXI:M01_AXI:M02_AXI:M03_AXI:M04_AXI:M05_AXI:M06_AXI:M07_AXI:M08_AXI",
                 "value_src": "auto"
               },
               "TYPE": {
@@ -1205,6 +1311,43 @@
                 "value_src": "default"
               }
             }
+          },
+          "M08_AXI": {
+            "mode": "Master",
+            "vlnv_bus_definition": "xilinx.com:interface:aximm:1.0",
+            "vlnv": "xilinx.com:interface:aximm_rtl:1.0",
+            "parameters": {
+              "MAX_BURST_LENGTH": {
+                "value": "1"
+              },
+              "NUM_READ_OUTSTANDING": {
+                "value": "2"
+              },
+              "NUM_READ_THREADS": {
+                "value": "1"
+              },
+              "NUM_WRITE_OUTSTANDING": {
+                "value": "32"
+              },
+              "NUM_WRITE_THREADS": {
+                "value": "1"
+              },
+              "RUSER_BITS_PER_BYTE": {
+                "value": "0"
+              },
+              "SUPPORTS_NARROW_BURST": {
+                "value": "0"
+              },
+              "WUSER_BITS_PER_BYTE": {
+                "value": "0"
+              }
+            },
+            "bd_attributes": {
+              "TYPE": {
+                "value": "interior",
+                "value_src": "default"
+              }
+            }
           }
         }
       },
@@ -1420,6 +1563,25 @@
         "xci_path": "ip\\mbc_wb_embsys_rst_mig_7series_0_81M_0\\mbc_wb_embsys_rst_mig_7series_0_81M_0.xci",
         "inst_hier_path": "rst_mig_7series_0_81M",
         "has_run_ip_tcl": "true"
+      },
+      "axi_quad_spi_0": {
+        "vlnv": "xilinx.com:ip:axi_quad_spi:3.2",
+        "ip_revision": "36",
+        "xci_name": "mbc_wb_embsys_axi_quad_spi_0_0",
+        "xci_path": "ip\\mbc_wb_embsys_axi_quad_spi_0_0\\mbc_wb_embsys_axi_quad_spi_0_0.xci",
+        "inst_hier_path": "axi_quad_spi_0",
+        "has_run_ip_tcl": "true",
+        "parameters": {
+          "C_FIFO_DEPTH": {
+            "value": "256"
+          },
+          "C_SPI_MEMORY": {
+            "value": "3"
+          },
+          "C_SPI_MODE": {
+            "value": "2"
+          }
+        }
       }
     },
     "interface_nets": {
@@ -1433,6 +1595,12 @@
         "interface_ports": [
           "GPIO2_0",
           "axi_gpio_0/GPIO2"
+        ]
+      },
+      "axi_quad_spi_0_SPI_0": {
+        "interface_ports": [
+          "qspi_flash",
+          "axi_quad_spi_0/SPI_0"
         ]
       },
       "axi_uartlite_0_UART": {
@@ -1499,6 +1667,12 @@
         "interface_ports": [
           "microblaze_0_axi_periph/M07_AXI",
           "mig_7series_0/S_AXI"
+        ]
+      },
+      "microblaze_0_axi_periph_M08_AXI": {
+        "interface_ports": [
+          "microblaze_0_axi_periph/M08_AXI",
+          "axi_quad_spi_0/AXI_LITE"
         ]
       },
       "microblaze_0_debug": {
@@ -1667,7 +1841,8 @@
           "axi_uartlite_0/s_axi_aclk",
           "axlite2wbsp_0/s_axi_aclk",
           "mdm_1/S_AXI_ACLK",
-          "axi_gpio_0/s_axi_aclk"
+          "axi_gpio_0/s_axi_aclk",
+          "axi_quad_spi_0/s_axi_aclk"
         ]
       },
       "microblaze_0_intr": {
@@ -1731,13 +1906,20 @@
           "axi_uartlite_0/s_axi_aresetn",
           "axlite2wbsp_0/s_axi_aresetn",
           "mdm_1/S_AXI_ARESETN",
-          "axi_gpio_0/s_axi_aresetn"
+          "axi_gpio_0/s_axi_aresetn",
+          "axi_quad_spi_0/s_axi_aresetn"
         ]
       },
       "rst_mig_7series_0_81M_peripheral_aresetn": {
         "ports": [
           "rst_mig_7series_0_81M/peripheral_aresetn",
           "mig_7series_0/aresetn"
+        ]
+      },
+      "spi_clk_1": {
+        "ports": [
+          "spi_clk",
+          "axi_quad_spi_0/ext_spi_clk"
         ]
       },
       "sys_clk_i_1": {
@@ -1756,6 +1938,12 @@
                 "address_block": "/axi_gpio_0/S_AXI/Reg",
                 "offset": "0x40000000",
                 "range": "64K"
+              },
+              "SEG_axi_quad_spi_0_Reg": {
+                "address_block": "/axi_quad_spi_0/AXI_LITE/Reg",
+                "offset": "0x44A00000",
+                "range": "64K",
+                "offset_high_param": "C_HIGHADDR"
               },
               "SEG_axi_timer_0_Reg": {
                 "address_block": "/axi_timer_0/S_AXI/Reg",
@@ -1806,6 +1994,12 @@
                 "address_block": "/axi_gpio_0/S_AXI/Reg",
                 "offset": "0x40000000",
                 "range": "64K"
+              },
+              "SEG_axi_quad_spi_0_Reg": {
+                "address_block": "/axi_quad_spi_0/AXI_LITE/Reg",
+                "offset": "0x44A00000",
+                "range": "64K",
+                "offset_high_param": "C_HIGHADDR"
               },
               "SEG_axi_timer_0_Reg": {
                 "address_block": "/axi_timer_0/S_AXI/Reg",
