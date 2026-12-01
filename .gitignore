@@ -61,3 +61,6 @@ logs/
 Thumbs.db
 desktop.ini
 .DS_Store
+
+# CNN .mem files copied next to the simulation by sim/run_sim.bat
+/sim/*.mem

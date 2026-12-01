@@ -20,18 +20,19 @@ module tb_wb_lcd;
 
     logic cyc=0, stb=0, we=0;
     logic [31:0] addr=0, wdata=0, rdata;
-    logic ack;
+    logic ack, stall;
     logic [3:0] sel = 4'hF;
 
     logic sclk, mosi, cs_n, dc, rst_n, bl;
-    logic irq0, irq1, irq2;
+    logic irq0, irq1, irq2, irq3;
     logic esp_miso, esp_attn;
 
     wb_subsystem dut (
         .i_clk(clk), .i_reset(rst),
         .i_wb_cyc(cyc), .i_wb_stb(stb), .i_wb_we(we), .i_wb_addr(addr),
         .i_wb_data(wdata), .i_wb_sel(sel), .o_wb_ack(ack), .o_wb_data(rdata),
-        .o_irq0(irq0), .o_irq1(irq1), .o_irq2(irq2),
+        .o_wb_stall(stall),
+        .o_irq0(irq0), .o_irq1(irq1), .o_irq2(irq2), .o_irq3(irq3),
         .btns('0), .sw('0), .leds(), .rgb1RGB(), .rgb2RGB(),
         .AN(), .DP(), .Digits_Bits(),
         .LCD_SCLK(sclk), .LCD_MOSI(mosi), .LCD_CS_N(cs_n), .LCD_DC(dc),
@@ -42,6 +43,7 @@ module tb_wb_lcd;
 
     // ---------------- Wishbone master tasks ----------------
     int max_ack_wait = 0;
+    int errors = 0;
     task automatic wb_xfer(input logic w, input logic [7:0] off, input logic [31:0] d,
                            output logic [31:0] q);
         wb_xfer_abs(w, LCD_BASE + off, d, q);
@@ -65,6 +67,34 @@ module tb_wb_lcd;
         wb_xfer(0, off, 0, q);
     endtask
 
+    // The real axlite2wbsp bridge can move its address on to the next request
+    // before the slave ACKs.  The mux must keep routing the first request (LCD
+    // ID read, region 3) to completion, hold STALL meanwhile, and accept the
+    // queued request (free region 6 -> wb_err) only after STALL falls.
+    task automatic check_delayed_route();
+        int timeout;
+        @(negedge clk); cyc = 1; stb = 1; we = 0; addr = LCD_BASE + R_ID;
+        @(negedge clk); addr = 32'h0006_0000;		// master advances early
+        if (!stall) begin $error("no STALL while the LCD read is pending"); errors++; end
+        timeout = 0;
+        while (!ack && timeout < 16) begin @(negedge clk); timeout++; end
+        if (!ack || rdata !== 32'h37373936) begin
+            $error("pending LCD read lost when the address advanced: ack=%b %h", ack, rdata); errors++;
+        end
+        @(negedge clk);					// first request retires
+        if (stall) begin $error("STALL did not clear after ACK"); errors++; end
+        @(negedge clk); stb = 0;			// queued request accepted
+        timeout = 0;
+        while (!ack && timeout < 16) begin @(negedge clk); timeout++; end
+        if (!ack || rdata !== 32'hDEAD_BEEF) begin
+            $error("queued free-region request lost: ack=%b %h", ack, rdata); errors++;
+        end
+        @(negedge clk); cyc = 0;
+        @(negedge clk);
+        if (stall) begin $error("STALL high with the bus idle"); errors++; end
+        $display("[%0t] delayed-ACK / STALL routing test done", $time);
+    endtask
+
     // ---------------- SPI monitor ----------------
     // captured bytes: {dc, byte}
     logic [8:0] got [$];
@@ -81,7 +111,6 @@ module tb_wb_lcd;
     // DC must not change while SCLK is high
     always @(dc) if (sclk && !cs_n) $error("DC changed while SCLK high");
 
-    int errors = 0;
     task automatic expect_bytes(input logic [8:0] exp [$]);
         if (got.size() != exp.size()) begin
             $error("byte count: got %0d expected %0d", got.size(), exp.size()); errors++;
@@ -107,6 +136,8 @@ module tb_wb_lcd;
         repeat (10) @(posedge clk);
         rst = 0;
         repeat (10) @(posedge clk);
+
+        check_delayed_route();
 
         // ---- ID / reset values ----
         rd(R_ID, q);      if (q !== 32'h37373936) begin $error("ID %h", q); errors++; end
@@ -189,7 +220,7 @@ module tb_wb_lcd;
         expect_bytes(exp);
         $display("[%0t] flush test done", $time);
 
-        // ---- ESP32 SPI link in region 4, and unused regions 5-7 ----
+        // ---- ESP32 SPI link in region 4, CNN in region 5, unused regions 6-7 ----
         wb_xfer_abs(0, 32'h0004_0030, 0, q);		// ESP_ID
         if (q !== 32'h4553_5049) begin $error("ESP ID %h", q); errors++; end
         if (irq2 !== 0) begin $error("ESP IRQ before enable"); errors++; end
@@ -200,14 +231,17 @@ module tb_wb_lcd;
         if (esp_miso !== 1) begin $error("ESP_MISO idle should be 1 (0xA5 sync)"); errors++; end
         wb_xfer_abs(1, 32'h0004_0000, 32'h0, q);
         if (irq2 !== 0) begin $error("ESP IRQ after disable"); errors++; end
-        for (int r = 5; r < 8; r++) begin			// free regions must still ACK
+        wb_xfer_abs(0, 32'h0005_0000, 0, q);		// CNN ID
+        if (q !== 32'h434E_4E33) begin $error("CNN ID %h", q); errors++; end
+        if (irq3 !== 0) begin $error("CNN IRQ asserted at idle"); errors++; end
+        for (int r = 6; r < 8; r++) begin			// free regions must still ACK
             wb_xfer_abs(0, 32'(r) << 16, 0, q);
             if (q !== 32'hDEAD_BEEF) begin $error("region %0d read %h", r, q); errors++; end
             wb_xfer_abs(1, 32'(r) << 16, 32'hDEAD_BEEF, q);
         end
         wb_xfer_abs(0, LCD_BASE + R_ID, 0, q);		// LCD still decodes in region 3
         if (q !== 32'h37373936) begin $error("LCD ID after region test %h", q); errors++; end
-        $display("[%0t] ESP region 4 / free regions test done", $time);
+        $display("[%0t] ESP region 4 / CNN region 5 / free regions test done", $time);
 
         if (errors == 0) $display("*** TEST PASSED ***");
         else             $display("*** TEST FAILED: %0d errors ***", errors);

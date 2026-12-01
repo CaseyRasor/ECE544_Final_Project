@@ -1,10 +1,21 @@
 @echo off
 REM Run the wb_lcd testbench with the Vivado simulator (xsim).
 REM Usage: run from the sim directory:  run_sim.bat
-set VIVADO_BIN=C:\AMDDesignTools\2026.1\Vivado\bin
+if not defined VIVADO_BIN set VIVADO_BIN=C:\AMDDesignTools\2026.1\Vivado\bin
 set HDL=..\hdl
+set CNN=..\Verilog-MobileNet\rtl
 
-call %VIVADO_BIN%\xvlog.bat -sv ^
+REM The CNN ROM/table initialisers are read by $readmemh from the run directory.
+copy /y %CNN%\generated\qparams.mem . >nul || exit /b 1
+copy /y %CNN%\generated\pixels.mem  . >nul || exit /b 1
+copy /y %CNN%\generated\weights.mem . >nul || exit /b 1
+
+REM CNN_FAST_SIM selects the cycle-equivalent weight ROM model (see Verilog-MobileNet docs).
+call %VIVADO_BIN%\xvlog.bat -sv -d CNN_FAST_SIM -i %CNN%\generated ^
+  %CNN%\cnn_ram.sv ^
+  %CNN%\cnn_weights.sv ^
+  %CNN%\cnn_core.sv ^
+  %CNN%\wb_cnn.sv ^
   %HDL%\cdc\sync_reset.sv ^
   %HDL%\boardio\rgbPWM.v ^
   %HDL%\boardio\wb_boardio.sv ^
@@ -19,5 +30,6 @@ call %VIVADO_BIN%\xvlog.bat -sv ^
   %HDL%\esp32_spi\wb_esp_spi.sv ^
   %HDL%\wishbone\wb_subsystem.sv ^
   tb_wb_lcd.sv || exit /b 1
-call %VIVADO_BIN%\xelab.bat -debug typical tb_wb_lcd -s tb_wb_lcd_sim || exit /b 1
+call %VIVADO_BIN%\xvlog.bat %VIVADO_BIN%\..\data\verilog\src\glbl.v || exit /b 1
+call %VIVADO_BIN%\xelab.bat -debug typical tb_wb_lcd glbl -s tb_wb_lcd_sim -L unisims_ver || exit /b 1
 call %VIVADO_BIN%\xsim.bat tb_wb_lcd_sim -runall

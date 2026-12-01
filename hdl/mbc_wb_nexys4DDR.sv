@@ -148,9 +148,8 @@ module mbc_wb_nexys4DDR (
     wire [25:0] m_wb_adr; // word addressed
     wire [31:0] m_wb_dat_w, m_wb_dat_r;
     wire [3:0]  m_wb_sel;
-    wire m_wb_stall;  // not generated in this wb_subsystem
-    wire wb_irq0, wb_irq1, wb_irq2;
-    assign m_wb_stall = 1'b0;
+    wire m_wb_stall;  // backpressure while a peripheral request awaits ACK (wb_mux)
+    wire wb_irq0, wb_irq1, wb_irq2, wb_irq3;
     assign m_wb_err = 1'b0;
     
     // turn the word_aligned wb address into the byte aligned address the wb peripherals expect
@@ -186,7 +185,8 @@ module mbc_wb_nexys4DDR (
         // Wishbone interrupt inputs to embedded system Interrupt controller
         .wb_irq0(wb_irq0),
         .wb_irq1(wb_irq1),
-        .wb_irq2(wb_irq2)
+        .wb_irq2(wb_irq2),
+        .wb_irq3(wb_irq3)	// CNN -> INTC input 6 (level-high)
      );
     
        
@@ -207,12 +207,14 @@ module mbc_wb_nexys4DDR (
     	.i_wb_data(m_wb_dat_w),
     	.i_wb_sel(m_wb_sel),  
 	.o_wb_ack(m_wb_ack),
+	.o_wb_stall(m_wb_stall),
     	.o_wb_data(m_wb_dat_r),
 
     	// Optional IRQs from peripherals
     	.o_irq0(wb_irq0),
     	.o_irq1(wb_irq1),
     	.o_irq2(wb_irq2),
+    	.o_irq3(wb_irq3),
 
     	// Board I/O - Buttons switches, leds, RGB LEDs
     	.btns(btns_raw),
