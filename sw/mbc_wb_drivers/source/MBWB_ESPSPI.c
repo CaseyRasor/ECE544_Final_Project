@@ -583,6 +583,37 @@ u32 MBWB_ESPSPI_readPixels(u32 *Words, u32 MaxWords)
     return Count;
 }
 
+/***** MBWB_ESPSPI_readPixels888() - RGB888 pairs converted to RGB565 by the hardware. *****/
+u32 MBWB_ESPSPI_readPixels888(u32 *Words, u32 MaxWords)
+{
+    u32 Count = 0U;
+
+    if (RxIntrMode || (Words == NULL))
+    {
+        return 0U;
+    }
+
+    while (Count < MaxWords)
+    {
+        u32 Avail = ESPSPI_rxLevel() / 6U;
+
+        if (Avail == 0U)
+        {
+            break;
+        }
+        if (Avail > (MaxWords - Count))
+        {
+            Avail = MaxWords - Count;
+        }
+        while (Avail-- != 0U)
+        {
+            Words[Count++] = ESPSPI_readReg(MBWB_ESPSPI_RXPIX888_REG);
+        }
+    }
+
+    return Count;
+}
+
 /***** Hardware CRC-32 and downscaler (wb_esp_spi v2.0) *****/
 void MBWB_ESPSPI_crcRestart(void)
 {

@@ -44,8 +44,8 @@
 #include "cnn_test_images.h"
 
 #define CNN_ID_VALUE        0x434E4E33U
-#define CNN_EXPECTED_CYCLES 17938797U	/* per image at the fixed profile */
-#define CNN_CLOCK_HZ        100000000U	/* Wishbone/CNN clock */
+#define CNN_EXPECTED_CYCLES 420695U	/* per image (8-lane core, cnn_core.sv) */
+#define CNN_CLOCK_HZ        150000000U	/* CNN clock (clk_out4, wb_cnn_cdc) */
 
 #define LCD_PREVIEW_MS      1000U	/* "Classifying..." hold before START */
 #define LCD_RESULT_MS       3000U	/* how long each result stays up */

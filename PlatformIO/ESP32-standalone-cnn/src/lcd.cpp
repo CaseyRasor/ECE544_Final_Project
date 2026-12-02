@@ -98,14 +98,16 @@ inline void put(uint8_t*& p, uint32_t c) {
 
 bool lcd_init() {
   gpio_config_t io = {};
-  io.pin_bit_mask = (1ULL << LCD_PIN_DC) | (1ULL << LCD_PIN_RST) | (1ULL << LCD_PIN_BL);
+  io.pin_bit_mask = (1ULL << LCD_PIN_DC) | (1ULL << LCD_PIN_RST) | (1ULL << LCD_PIN_BL) |
+                    (1ULL << SD_PIN_CS);
   io.mode = GPIO_MODE_OUTPUT;
   gpio_config(&io);
+  gpio_set_level(gpio_num_t(SD_PIN_CS), 1);   // SD card off the shared bus
   gpio_set_level(gpio_num_t(LCD_PIN_BL), 0);
 
   spi_bus_config_t bus = {};
   bus.mosi_io_num = LCD_PIN_MOSI;
-  bus.miso_io_num = -1;
+  bus.miso_io_num = LCD_PIN_MISO;
   bus.sclk_io_num = LCD_PIN_SCK;
   bus.quadwp_io_num = -1;
   bus.quadhd_io_num = -1;

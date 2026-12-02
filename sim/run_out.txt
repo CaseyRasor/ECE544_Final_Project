@@ -1,0 +1,115 @@
+INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/Verilog-MobileNet/rtl/cnn_ram.sv" into library work
+INFO: [VRFC 10-311] analyzing module cnn_ram
+INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/Verilog-MobileNet/rtl/cnn_weights.sv" into library work
+INFO: [VRFC 10-311] analyzing module cnn_weights
+INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/Verilog-MobileNet/rtl/cnn_core.sv" into library work
+INFO: [VRFC 10-311] analyzing module cnn_core
+INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/Verilog-MobileNet/rtl/wb_cnn.sv" into library work
+INFO: [VRFC 10-311] analyzing module wb_cnn
+INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/hdl/wishbone/wb_cnn_cdc.sv" into library work
+INFO: [VRFC 10-311] analyzing module wb_cnn_cdc
+INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/hdl/cdc/sync_reset.sv" into library work
+INFO: [VRFC 10-311] analyzing module sync_reset
+INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/hdl/boardio/rgbPWM.v" into library work
+INFO: [VRFC 10-311] analyzing module rgbPWM
+INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/hdl/boardio/wb_boardio.sv" into library work
+INFO: [VRFC 10-311] analyzing module wb_boardio
+INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/hdl/sevenseg/sevensegment.sv" into library work
+INFO: [VRFC 10-311] analyzing module sevensegment
+INFO: [VRFC 10-311] analyzing module Digit
+INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/hdl/sevenseg/wb_sevenseg.sv" into library work
+INFO: [VRFC 10-311] analyzing module wb_sevenseg
+INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/hdl/wishbone/wb_err.sv" into library work
+INFO: [VRFC 10-311] analyzing module wb_err
+INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/hdl/wishbone/wb_mux.sv" into library work
+INFO: [VRFC 10-311] analyzing module wb_mux
+INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/hdl/lcd/lcd_fifo.sv" into library work
+INFO: [VRFC 10-311] analyzing module lcd_fifo
+INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/hdl/lcd/lcd_spi_engine.sv" into library work
+INFO: [VRFC 10-311] analyzing module lcd_spi_engine
+INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/hdl/lcd/wb_lcd.sv" into library work
+INFO: [VRFC 10-311] analyzing module wb_lcd
+INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/hdl/esp32_spi/esp_spi_slave.sv" into library work
+INFO: [VRFC 10-311] analyzing module esp_spi_slave
+INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/hdl/esp32_spi/esp_downscale.sv" into library work
+INFO: [VRFC 10-311] analyzing module esp_downscale
+INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/hdl/esp32_spi/wb_esp_spi.sv" into library work
+INFO: [VRFC 10-311] analyzing module wb_esp_spi
+INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/hdl/wishbone/wb_subsystem.sv" into library work
+INFO: [VRFC 10-311] analyzing module wb_subsystem
+INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/sim/tb_wb_lcd.sv" into library work
+INFO: [VRFC 10-311] analyzing module tb_wb_lcd
+INFO: [VRFC 10-2263] Analyzing Verilog file "C:/AMDDesignTools/2026.1/data/verilog/src/glbl.v" into library work
+INFO: [VRFC 10-311] analyzing module glbl
+Vivado Simulator v2026.1
+Copyright 1986-2022 Xilinx, Inc. All Rights Reserved.
+Copyright 2022-2026 Advanced Micro Devices, Inc. All Rights Reserved.
+Running: C:/AMDDesignTools/2026.1/Vivado/bin/unwrapped/win64.o/xelab.exe -debug typical tb_wb_lcd glbl -s tb_wb_lcd_sim -L unisims_ver 
+Multi-threading is on. Using 6 slave threads.
+Starting static elaboration
+Pass Through NonSizing Optimizer
+WARNING: [VRFC 10-3645] port 'ESP_MISO_OE' remains unconnected for this instance [C:/Users/casey/Vivado/final_project/sim/tb_wb_lcd.sv:32]
+WARNING: [VRFC 10-5021] port 'ESP_IO1' is not connected on this instance [C:/Users/casey/Vivado/final_project/sim/tb_wb_lcd.sv:32]
+Completed static elaboration
+Starting simulation data flow analysis
+Completed simulation data flow analysis
+Time Resolution for simulation is 1ps
+Compiling module work.sync_reset
+Compiling module work.wb_mux
+Compiling module work.rgbPWM(USE_DIVIDER=1'b1,DIVIDE_C...
+Compiling module work.wb_boardio(NUM_LEDS=16,NUM_SWITC...
+Compiling module work.Digit
+Compiling module work.sevensegment(RESET_POLARITY_LOW=...
+Compiling module work.wb_sevenseg
+Compiling module work.wb_err
+Compiling module work.lcd_fifo
+Compiling module work.lcd_spi_engine
+Compiling module work.wb_lcd
+Compiling module work.esp_spi_slave
+Compiling module work.lcd_fifo(W=8,LG=10)
+Compiling module work.lcd_fifo(W=8,LG=12)
+Compiling module work.esp_downscale_default
+Compiling module work.wb_esp_spi_default
+Compiling module work.cnn_ram
+Compiling module work.cnn_weights
+Compiling module work.cnn_core
+Compiling module work.wb_cnn
+Compiling module work.wb_cnn_cdc
+Compiling module work.wb_subsystem
+Compiling module work.tb_wb_lcd
+Compiling module work.glbl
+Built simulation snapshot tb_wb_lcd_sim
+
+****** xsim v2026.1 (64-bit)
+  **** SW Build 6511674 on Tue Jun 16 11:02:23 MDT 2026
+  **** IP Build 6504888 on Tue Jun 09 09:05:25 MDT 2026
+  **** SharedData Build 6501428 on Mon Jun 08 17:34:18 MDT 2026
+  **** Start of session at: Wed Dec  2 12:26:34 2026
+    ** Copyright 1986-2022 Xilinx, Inc. All Rights Reserved.
+    ** Copyright 2022-2026 Advanced Micro Devices, Inc. All Rights Reserved.
+
+source xsim.dir/tb_wb_lcd_sim/xsim_script.tcl
+# xsim {tb_wb_lcd_sim} -autoloadwcfg -runall
+Time resolution is 1 ps
+run -all
+WARNING: 5ns : none of the conditions were true for unique case from File:C:/Users/casey/Vivado/final_project/hdl/sevenseg/sevensegment.sv:111
+WARNING: 5ns : none of the conditions were true for unique case from File:C:/Users/casey/Vivado/final_project/hdl/sevenseg/sevensegment.sv:229
+WARNING: 5ns : none of the conditions were true for unique case from File:C:/Users/casey/Vivado/final_project/hdl/sevenseg/sevensegment.sv:229
+WARNING: 5ns : none of the conditions were true for unique case from File:C:/Users/casey/Vivado/final_project/hdl/sevenseg/sevensegment.sv:229
+WARNING: 5ns : none of the conditions were true for unique case from File:C:/Users/casey/Vivado/final_project/hdl/sevenseg/sevensegment.sv:229
+WARNING: 5ns : none of the conditions were true for unique case from File:C:/Users/casey/Vivado/final_project/hdl/sevenseg/sevensegment.sv:229
+WARNING: 5ns : none of the conditions were true for unique case from File:C:/Users/casey/Vivado/final_project/hdl/sevenseg/sevensegment.sv:229
+WARNING: 5ns : none of the conditions were true for unique case from File:C:/Users/casey/Vivado/final_project/hdl/sevenseg/sevensegment.sv:229
+WARNING: 5ns : none of the conditions were true for unique case from File:C:/Users/casey/Vivado/final_project/hdl/sevenseg/sevensegment.sv:229
+[250000] delayed-ACK / STALL routing test done
+[4245000] basic stream test done
+[2371225000] overflow test done (max ack wait 336 cycles)
+[51523405000] full-screen fill done
+[51527965000] flush test done
+[51528315000] ESP region 4 / CNN region 5 / free regions test done
+*** TEST PASSED ***
+$finish called at time : 51528315 ns : File "C:/Users/casey/Vivado/final_project/sim/tb_wb_lcd.sv" Line 250
+run: Time (s): cpu = 00:00:00 ; elapsed = 00:02:51 . Memory (MB): peak = 237.141 ; gain = 0.000
+exit
+INFO: xsimkernel Simulation Memory Usage: 24120 KB (Peak: 24120 KB), Simulation CPU Usage: 169234 ms
+INFO: [Common 17-206] Exiting xsim at Wed Dec  2 12:29:27 2026...

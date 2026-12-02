@@ -271,6 +271,17 @@ u32 MBWB_ESPSPI_readWords(u32 *Words, u32 MaxWords);
 u32 MBWB_ESPSPI_readPixels(u32 *Words, u32 MaxWords);
 
 /**
+ * @brief MBWB_ESPSPI_readPixels() for RGB888 pixels (wb_esp_spi v2.1, ESP_RXPIX888).
+ *
+ * Each word takes six bytes (two pixels, R G B) from the FIFO and holds them
+ * converted to RGB565 (top 5/6/5 bits), the first pixel in bits [15:0]: the
+ * same layout MBWB_ESPSPI_readPixels() returns for RGB565.  Polled RX mode only.
+ *
+ * @return Number of words (pixel pairs, 6 bytes each) copied to @p Words.
+ */
+u32 MBWB_ESPSPI_readPixels888(u32 *Words, u32 MaxWords);
+
+/**
  * @brief Restart the hardware CRC-32 of received payload bytes (v2.0).
  *
  * Every payload byte that enters the RX FIFO afterwards is included.

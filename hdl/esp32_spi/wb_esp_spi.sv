@@ -3,7 +3,7 @@
  * @brief	Wishbone SPI-slave peripheral for an ESP32 Wi-Fi co-processor link
  *
  * @date	02-Dec-2026
- * @version	2.0
+ * @version	2.1
  *
  * @detail
  * The ESP32 is the SPI master (mode 0, MSB first) and the FPGA is the slave.
@@ -109,6 +109,10 @@
  *   0x44 ESP_DSCOUNT   RO  [11:0] 64x64 RGB888 words sent to the CNN (3072 per image)
  *   0x48 ESP_RXPIX32   RO  as ESP_RXDATA32, with the bytes of each half swapped:
  *                          two RGB565 pixels (sent high byte first), first in [15:0]
+ *   0x4C ESP_RXPIX888  RO  six bytes (two RGB888 pixels, R G B) converted to two
+ *                          RGB565 pixels, first in [15:0] (top 5/6/5 bits of R/G/B).
+ *                          Only read when ESP_LEVEL shows >= 6 bytes; otherwise
+ *                          returns 0, removes nothing, and sets UNDERRUN.
  *
  * Bus notes (same as wb_esp):
  *   - The request is captured on the one-cycle STB, and only one transaction
@@ -190,6 +194,7 @@ module wb_esp_spi #(
     localparam logic [13:0] REG_DSCTRL    = 14'h0010;
     localparam logic [13:0] REG_DSCOUNT   = 14'h0011;
     localparam logic [13:0] REG_RXPIX32   = 14'h0012;
+    localparam logic [13:0] REG_RXPIX888  = 14'h0013;
 
     localparam logic [31:0] ESP_ID_VALUE  = 32'h4553_5049;	// "ESPI"
 
@@ -293,11 +298,13 @@ module wb_esp_spi #(
     // bus read <- RX FIFO sequencer
     logic [2:0]  pop_left;			// pops still to issue
     logic [2:0]  cap_left;			// bytes still to capture
-    logic [1:0]  cap_idx;
+    logic [2:0]  cap_idx;
     logic        cap_valid;			// rx_dout holds a popped byte this cycle
-    logic [31:0] rd_word;
-    logic [31:0] rd_word_next;
+    logic [47:0] rd_word;			// up to 6 bytes (RXPIX888)
+    logic [47:0] rd_word_next;
     logic        rd_swap;			// RXPIX32: swap the bytes of each half
+    logic        rd_888;			// RXPIX888: two RGB888 pixels -> two RGB565
+    logic [31:0] rd_out;			// the word returned to the bus
 
     // CRC-32 and downscaler
     logic [31:0] rx_crc;			// running, not inverted
@@ -326,6 +333,19 @@ module wb_esp_spi #(
     always_comb begin
         rd_word_next = rd_word;
         rd_word_next[8*cap_idx +: 8] = rx_dout;
+    end
+
+    // Bus word for the read registers.  RXPIX888: bytes R0 G0 B0 R1 G1 B1 in
+    // [7:0] .. [47:40]; each pixel keeps the top 5/6/5 bits (RGB565).
+    always_comb begin
+        if (rd_888)
+            rd_out = {rd_word_next[31:27], rd_word_next[39:34], rd_word_next[47:43],
+                      rd_word_next[7:3],   rd_word_next[15:10], rd_word_next[23:19]};
+        else if (rd_swap)
+            rd_out = {rd_word_next[23:16], rd_word_next[31:24],
+                      rd_word_next[7:0],   rd_word_next[15:8]};
+        else
+            rd_out = rd_word_next[31:0];
     end
 
     //--------------------------------------------------------------------------
@@ -359,6 +379,7 @@ module wb_esp_spi #(
             cap_valid        <= 1'b0;
             rd_word          <= '0;
             rd_swap          <= 1'b0;
+            rd_888           <= 1'b0;
             rx_crc           <= 32'hFFFF_FFFF;
             ds_start         <= 1'b0;
             ds_en            <= 1'b0;
@@ -389,13 +410,11 @@ module wb_esp_spi #(
 
             if (cap_valid) begin
                 rd_word  <= rd_word_next;
-                cap_idx  <= cap_idx + 2'd1;
+                cap_idx  <= cap_idx + 3'd1;
                 cap_left <= cap_left - 3'd1;
                 if (cap_left == 3'd1) begin
                     o_wb_ack  <= 1'b1;
-                    o_wb_data <= rd_swap ? {rd_word_next[23:16], rd_word_next[31:24],
-                                            rd_word_next[7:0],   rd_word_next[15:8]}
-                                         : rd_word_next;
+                    o_wb_data <= rd_out;
                 end
             end
 
@@ -447,6 +466,7 @@ module wb_esp_spi #(
                 end
                 else begin
                     rd_swap <= (local_word_addr == REG_RXPIX32);
+                    rd_888  <= (local_word_addr == REG_RXPIX888);
                     case (local_word_addr)
                         REG_RXDATA: begin
                             if (rx_empty) begin
@@ -469,6 +489,19 @@ module wb_esp_spi #(
                             else begin
                                 pop_left <= 3'd4;
                                 cap_left <= 3'd4;
+                                cap_idx  <= '0;
+                                rd_word  <= '0;
+                            end
+                        end
+                        REG_RXPIX888: begin
+                            if (rx_level < 6) begin
+                                o_wb_ack     <= 1'b1;
+                                o_wb_data    <= 32'h0;
+                                err_underrun <= 1'b1;
+                            end
+                            else begin
+                                pop_left <= 3'd6;
+                                cap_left <= 3'd6;
                                 cap_idx  <= '0;
                                 rd_word  <= '0;
                             end

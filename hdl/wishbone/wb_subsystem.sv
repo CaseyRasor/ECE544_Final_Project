@@ -30,6 +30,7 @@ module wb_subsystem (
     // system clock and reset (CPU, AXI, and WB bus)
     i_clk,
     i_reset,
+    i_cnn_clk,		// CNN accelerator clock (150 MHz)
     
     // Wishbone controller interface (from axil2wbsp)
     i_wb_cyc,
@@ -84,6 +85,7 @@ module wb_subsystem (
     // system clock and reset
     input  logic	i_clk;
     input  logic	i_reset;
+    input  logic	i_cnn_clk;
 
     // Wishbone master interface (from axil2wbsp)
     input  logic         i_wb_cyc;
@@ -426,11 +428,13 @@ module wb_subsystem (
 
     // ------------------------------------------------------------
     // MobileNet CNN accelerator (Device 5).  RTL, weight ROM and generated
-    // .mem/.vh files are in the Verilog-MobileNet submodule.
+    // .mem/.vh files are in the Verilog-MobileNet submodule.  wb_cnn_cdc runs
+    // it on i_cnn_clk and does all the clock crossings (bus, image stream, IRQ).
     // ------------------------------------------------------------
-    wb_cnn u_cnn (
+    wb_cnn_cdc u_cnn (
 	.i_clk(i_clk),
 	.i_reset(sysrst),
+	.i_cnn_clk(i_cnn_clk),
 
 	.i_wb_cyc(o_cnn_cyc),
 	.i_wb_stb(o_cnn_stb),

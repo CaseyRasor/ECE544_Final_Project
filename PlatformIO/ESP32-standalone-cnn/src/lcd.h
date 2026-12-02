@@ -4,16 +4,21 @@
 #include <cstddef>
 #include <cstdint>
 
-// Wiring (ESP32-S3 DevKitC-1 left header; MISO/SDO and touch not connected).
-#define LCD_PIN_SCK   4
-#define LCD_PIN_MOSI  5
-#define LCD_PIN_CS    6
-#define LCD_PIN_DC    7
-#define LCD_PIN_RST   15
-#define LCD_PIN_BL    16
+// Wiring (2026-12-02).  The module's SD card shares the SPI bus, so its CS
+// is held high.  The touch controller (CTP_INT GPIO2, CTP_SDA GPIO5, CTP_RST
+// GPIO6, CTP_SCL GPIO7) is wired but not used; those pins are left alone.
+#define LCD_PIN_SCK   11
+#define LCD_PIN_MOSI  12
+#define LCD_PIN_MISO  9     // SPI_MISO; the firmware only writes
+#define LCD_PIN_CS    21
+#define LCD_PIN_DC    13    // LCD_RS
+#define LCD_PIN_RST   14
+#define LCD_PIN_BL    10    // LCD_LED
+#define SD_PIN_CS     1     // SD card: kept deselected
 // Write clock.  The ILI9488 datasheet allows less, but most modules run at
-// 40 MHz; lower it if the picture shows noise.  (These pins go through the
-// GPIO matrix, which also limits SPI to 40 MHz here.)
+// 40 MHz; lower it if the picture shows noise.  (SCK on 11 and MOSI on 12 are
+// swapped relative to the S3's IO_MUX SPI pins, so they go through the GPIO
+// matrix, which also limits SPI to 40 MHz here.)
 #define LCD_SPI_HZ    40000000
 // MADCTL: 0x48 = column order flipped (MX) + BGR panel.  If red and blue are
 // swapped, toggle 0x08; if the picture is mirrored, toggle 0x40.

@@ -17,6 +17,8 @@ module tb_wb_lcd;
 
     logic clk = 0, rst = 1;
     always #5 clk = ~clk;		// 100 MHz
+    logic cnn_clk = 0;
+    always #3.334 cnn_clk = ~cnn_clk;	// ~150 MHz CNN clock (wb_cnn_cdc)
 
     logic cyc=0, stb=0, we=0;
     logic [31:0] addr=0, wdata=0, rdata;
@@ -28,7 +30,7 @@ module tb_wb_lcd;
     logic esp_miso, esp_attn;
 
     wb_subsystem dut (
-        .i_clk(clk), .i_reset(rst),
+        .i_clk(clk), .i_reset(rst), .i_cnn_clk(cnn_clk),
         .i_wb_cyc(cyc), .i_wb_stb(stb), .i_wb_we(we), .i_wb_addr(addr),
         .i_wb_data(wdata), .i_wb_sel(sel), .o_wb_ack(ack), .o_wb_data(rdata),
         .o_wb_stall(stall),

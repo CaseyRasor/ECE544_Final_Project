@@ -35,7 +35,7 @@ module tb_wb_esp_spi;
                            R_XFERCNT=8'h1C, R_TXDATA=8'h20, R_TXDATA32=8'h24,
                            R_RXDATA=8'h28, R_RXDATA32=8'h2C, R_ID=8'h30, R_FIFOSZ=8'h34,
                            R_LASTLEN=8'h38, R_RXCRC=8'h3C, R_DSCTRL=8'h40, R_DSCOUNT=8'h44,
-                           R_RXPIX32=8'h48;
+                           R_RXPIX32=8'h48, R_RXPIX888=8'h4C;
 
     // CTRL bits
     localparam logic [31:0] C_RXIRQ=32'h01, C_TXIRQ=32'h02, C_XFERIRQ=32'h04, C_MBOXIRQ=32'h08,
@@ -257,6 +257,11 @@ module tb_wb_esp_spi;
             words.push_back({outb[i + 3], outb[i + 2], outb[i + 1], outb[i]});
     endfunction
 
+    // RGB888 -> RGB565 as the MicroBlaze did it: (r >> 3) << 11 | (g >> 2) << 5 | b >> 3
+    function automatic logic [15:0] to565(input logic [7:0] r, g, b);
+        return {r[7:3], g[7:2], b[7:3]};
+    endfunction
+
     // header + payload helpers
     typedef struct {
         logic [7:0]  sync;
@@ -325,6 +330,39 @@ module tb_wb_esp_spi;
                         rd(R_RXDATA32, qq);
                         got.push_back(qq[7:0]); got.push_back(qq[15:8]);
                         got.push_back(qq[23:16]); got.push_back(qq[31:24]);
+                    end
+                end
+            end
+        join
+    endtask
+
+    // Stream an RGB888 row with quad writes while the CPU reads RXPIX888
+    // (6 bytes per read); count pixel pairs that differ from to565().
+    task automatic quad_stream_px888(input logic [7:0] data [$], output int bad);
+        int sent = 0, got = 0;
+        bad = 0;
+        fork
+            begin
+                hdr_t hh;
+                while (sent < data.size()) begin
+                    int chunk;
+                    esp_poll(hh);
+                    chunk = (hh.rx_free < data.size() - sent) ? hh.rx_free : data.size() - sent;
+                    if (chunk >= 16 || chunk == data.size() - sent) begin
+                        spi_quad_write(data[sent : sent + chunk - 1]);
+                        sent += chunk;
+                    end
+                end
+            end
+            begin
+                logic [31:0] qq;
+                while (got < data.size()) begin
+                    rd(R_LEVEL, qq);
+                    if (qq[15:0] >= 6) begin
+                        rd(R_RXPIX888, qq);
+                        if (qq !== {to565(data[got + 3], data[got + 4], data[got + 5]),
+                                    to565(data[got], data[got + 1], data[got + 2])}) bad++;
+                        got += 6;
                     end
                 end
             end
@@ -617,6 +655,30 @@ module tb_wb_esp_spi;
         rd(R_STATUS, q);  `CHECK(q[S_UND], ("RXPIX32 underrun not flagged"))
         wr(R_STATUS, W1C_ALL);
         $display("[%0t] 16. RXPIX32 done", $time);
+
+        // ================= 16b. RXPIX888 =================
+        // R0 G0 B0 R1 G1 B1, twice; then 4 bytes left: underrun, nothing popped
+        a = '{8'hF8, 8'hFC, 8'hF8, 8'h12, 8'h34, 8'h56,
+              8'h00, 8'h00, 8'hFF, 8'h87, 8'h65, 8'h43,
+              8'hAA, 8'hBB, 8'hCC, 8'hDD};
+        spi_quad_write(a);
+        rd(R_RXPIX888, q);
+        `CHECK(q === {5'h02, 6'h0D, 5'h0A, 5'h1F, 6'h3F, 5'h1F}, ("RXPIX888 #1 %h", q))
+        rd(R_RXPIX888, q);
+        `CHECK(q === {5'h10, 6'h19, 5'h08, 5'h00, 6'h00, 5'h1F}, ("RXPIX888 #2 %h", q))
+        rd(R_RXPIX888, q); `CHECK(q === 32'h0, ("RXPIX888 with 4 bytes %h", q))
+        rd(R_STATUS, q);   `CHECK(q[S_UND], ("RXPIX888 underrun not flagged"))
+        rd(R_RXDATA32, q); `CHECK(q === 32'hDDCC_BBAA, ("bytes after RXPIX888 underrun %h", q))
+        wr(R_STATUS, W1C_ALL);
+        // whole 320-pixel RGB888 row through RXPIX888 vs a software conversion
+        begin
+            logic [7:0] row [$];
+            int bad = 0;
+            rand_bytes(960, row);
+            quad_stream_px888(row, bad);
+            `CHECK(bad == 0, ("RXPIX888 row: %0d wrong pixel pairs", bad))
+        end
+        $display("[%0t] 16b. RXPIX888 done", $time);
 
         // ===== 17. downscaler: one block row (5 image rows) per depth =====
         for (int d24 = 0; d24 < 2; d24++) begin

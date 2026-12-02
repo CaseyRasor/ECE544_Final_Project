@@ -9,6 +9,7 @@ REM The CNN ROM/table initialisers are read by $readmemh from the run directory.
 copy /y %CNN%\generated\qparams.mem . >nul || exit /b 1
 copy /y %CNN%\generated\pixels.mem  . >nul || exit /b 1
 copy /y %CNN%\generated\weights.mem . >nul || exit /b 1
+copy /y %CNN%\generated\biases.mem  . >nul || exit /b 1
 
 REM CNN_FAST_SIM selects the cycle-equivalent weight ROM model (see Verilog-MobileNet docs).
 call %VIVADO_BIN%\xvlog.bat -sv -d CNN_FAST_SIM -i %CNN%\generated ^
@@ -16,6 +17,7 @@ call %VIVADO_BIN%\xvlog.bat -sv -d CNN_FAST_SIM -i %CNN%\generated ^
   %CNN%\cnn_weights.sv ^
   %CNN%\cnn_core.sv ^
   %CNN%\wb_cnn.sv ^
+  %HDL%\wishbone\wb_cnn_cdc.sv ^
   %HDL%\cdc\sync_reset.sv ^
   %HDL%\boardio\rgbPWM.v ^
   %HDL%\boardio\wb_boardio.sv ^
@@ -27,6 +29,7 @@ call %VIVADO_BIN%\xvlog.bat -sv -d CNN_FAST_SIM -i %CNN%\generated ^
   %HDL%\lcd\lcd_spi_engine.sv ^
   %HDL%\lcd\wb_lcd.sv ^
   %HDL%\esp32_spi\esp_spi_slave.sv ^
+  %HDL%\esp32_spi\esp_downscale.sv ^
   %HDL%\esp32_spi\wb_esp_spi.sv ^
   %HDL%\wishbone\wb_subsystem.sv ^
   tb_wb_lcd.sv || exit /b 1

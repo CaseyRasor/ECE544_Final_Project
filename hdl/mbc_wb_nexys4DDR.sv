@@ -15,8 +15,8 @@
  *
  * Program memory is the board's 128 MB DDR2 (MIG in the block design, 0x8800_0000, cached by
  * the MicroBlaze I/D caches); the 32 KB local BRAM holds only the reset/interrupt vectors.
- * clk_wiz_0 makes the 100 MHz system clock, the MIG's 200 MHz system/reference clock and
- * the 50 MHz AXI Quad SPI ext_spi_clk.
+ * clk_wiz_0 makes the 100 MHz system clock, the MIG's 200 MHz system/reference clock,
+ * the 50 MHz AXI Quad SPI ext_spi_clk and the 150 MHz CNN clock (clk_out4, wb_cnn_cdc).
  * The DDR2 pin locations and I/O standards come from the MIG's own constraints, so the
  * ddr2_* ports are not in the board XDC.
  *
@@ -110,7 +110,8 @@ module mbc_wb_nexys4DDR (
     wire sysclk;		// 100MHz in this configuration
     wire ddr2_clk;		// 200MHz MIG system + reference clock
     wire spi_clk;		// 50MHz AXI Quad SPI ext_spi_clk (flash SCK = 25MHz)
-    wire locked;		// PLL locked from clock generator (covers all three clocks)
+    wire cnn_clk;		// 150MHz CNN accelerator clock (wb_cnn_cdc)
+    wire locked;		// PLL locked from clock generator (covers all four clocks)
     wire m_wb_reset;	// Wishbone bus reset from AXI/Wishbone bus bridge 
 
     wire sysreset_n = CPU_RESETN & locked;
@@ -124,6 +125,7 @@ module mbc_wb_nexys4DDR (
     .clk_out1(sysclk),		// 100MHz for CPU, AXI, and WB
     .clk_out2(ddr2_clk),	// 200MHz for the MIG (DDR2)
     .clk_out3(spi_clk),		// 50MHz for the AXI Quad SPI (QSPI flash)
+    .clk_out4(cnn_clk),		// 150MHz for the CNN accelerator
     .resetn(CPU_RESETN),
     .locked(locked),
     .clk_in1(CLK100MHZ)
@@ -278,6 +280,7 @@ module mbc_wb_nexys4DDR (
     	// clock and reset for the wishbone bus peripherals
     	.i_clk(sysclk),
     	.i_reset(wb_reset),	
+    	.i_cnn_clk(cnn_clk),
 
     	// Wishbone master interface (from axil2wbsp)
     	.i_wb_cyc(m_wb_cyc),

@@ -177,6 +177,19 @@ set_false_path -to   [get_ports { ESP_MISO ESP_ATTN }]
 ## carries its own clock-crossing constraints.)
 set_false_path -from [get_cells -hierarchical -filter {NAME =~ *u_ddr_calib_top/init_calib_complete_reg*}] \
                -to   [get_clocks -of_objects [get_pins u_clkgen/inst/mmcm_adv_inst/CLKOUT0]]
+
+## CNN accelerator clock: clk_wiz_0 clk_out4 (CLKOUT3), 150 MHz.  Every path
+## between it and the 100 MHz bus clock is in hdl/wishbone/wb_cnn_cdc.sv: toggle
+## handshakes with 2-FF (ASYNC_REG) synchronizers, whose data registers are
+## held stable for several clocks before the toggle is seen.  Vivado would
+## otherwise time these as related clocks (both from one MMCM) with a 3.3 ns
+## requirement.  Bound only the routing delay instead.
+set_max_delay -datapath_only 6.0 \
+    -from [get_clocks -of_objects [get_pins u_clkgen/inst/mmcm_adv_inst/CLKOUT0]] \
+    -to   [get_clocks -of_objects [get_pins u_clkgen/inst/mmcm_adv_inst/CLKOUT3]]
+set_max_delay -datapath_only 6.0 \
+    -from [get_clocks -of_objects [get_pins u_clkgen/inst/mmcm_adv_inst/CLKOUT3]] \
+    -to   [get_clocks -of_objects [get_pins u_clkgen/inst/mmcm_adv_inst/CLKOUT0]]
 ## The previous ESP32 UART link (hdl/esp32_uart/wb_esp.sv) used the same header:
 ##   JB4 = ESP_TXD, JB10 = ESP_RXD (PULLUP), JB3 = ESP_RTS_N, JB9 = ESP_CTS_N (PULLUP)
 ## Original JB template:

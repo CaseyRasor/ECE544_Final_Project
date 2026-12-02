@@ -92,6 +92,7 @@ extern "C" {
 #define MBWB_REG16  0x10U
 #define MBWB_REG17  0x11U
 #define MBWB_REG18  0x12U
+#define MBWB_REG19  0x13U
 
 #define MBWB_REG_OFFSET(RegIndex)    ((u32)(RegIndex) << 2U)
 
@@ -256,6 +257,7 @@ extern "C" {
 #define MBWB_ESPSPI_DSCTRL_REG          MBWB_REG16  // byte offset 0x40  RW (write: restart)   v2.0
 #define MBWB_ESPSPI_DSCOUNT_REG         MBWB_REG17  // byte offset 0x44  RO                    v2.0
 #define MBWB_ESPSPI_RXPIX32_REG         MBWB_REG18  // byte offset 0x48  RO (pops)             v2.0
+#define MBWB_ESPSPI_RXPIX888_REG        MBWB_REG19  // byte offset 0x4C  RO (pops 6 bytes)     v2.1
 
 /* ESPSPI_CTRL fields */
 #define MBWB_ESPSPI_CTRL_RX_IRQ_EN_MASK    0x00000001U

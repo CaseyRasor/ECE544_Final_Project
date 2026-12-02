@@ -66,10 +66,6 @@
 
 ## Open
 - **Cold power-on flash boot:** still needs PROG.
-- **RGB888:** not yet tested on the board.
 - **IO3 wire:** on GPIO21 rather than GPIO9.
 - **Uploader host SPI tests:** need updating; no MSVC on this machine.
-- **LCD time:** about 140 ms after classification.
-- **CNN pipelining and its own clock.**
-- **Real-photo accuracy and retraining.**
-- **Nothing committed since `9dac9ef`.**
+- Continued in [session-log-2026-12-02.md](session-log-2026-12-02.md).

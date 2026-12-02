@@ -28,7 +28,8 @@ comparison holds. (`scripts/compare_trace.py` with `CNN_TRACE_LAYERS 1` in
 | ESP-NN vector kernels, weights in PSRAM | **14.9 ms** | 3.58 M |
 | ESP-NN vector kernels, weights in flash | 18.8 ms | 4.50 M |
 | Plain C kernels | 207 ms | 49.6 M |
-| FPGA accelerator (100 MHz) | 14.2 ms | 1.42 M |
+| FPGA accelerator, 8 lanes (150 MHz, since 2026-12-02) | **2.8 ms** | 0.42 M |
+| FPGA accelerator, 4 lanes (100 MHz, earlier) | 14.2 ms | 1.42 M |
 
 ## Build and flash
 
@@ -59,15 +60,20 @@ After changing `sdkconfig.defaults`, delete `sdkconfig.esp32s3_cnn*` **and**
 
 ## Display
 
-ILI9488 320x480 SPI module (18-bit colour over SPI), on the left header:
+ILI9488 320x480 SPI module (18-bit colour over SPI):
 
-| LCD | ESP32-S3 | | LCD | ESP32-S3 |
+| Module | ESP32-S3 | | Module | ESP32-S3 |
 |---|---|---|---|---|
-| VCC | 3V3 | | SDI (MOSI) | GPIO5 |
-| GND | GND | | SCK | GPIO4 |
-| CS | GPIO6 | | LED | GPIO16 |
-| RESET | GPIO15 | | SDO, touch | not connected |
-| DC/RS | GPIO7 | | | |
+| VCC | 3V3 | | SPI_MOSI (SDI) | GPIO12 |
+| GND | GND | | SPI_SCK | GPIO11 |
+| LCD_CS | GPIO21 | | SPI_MISO (SDO) | GPIO9 |
+| LCD_RST | GPIO14 | | LCD_LED | GPIO10 |
+| LCD_RS (DC) | GPIO13 | | SD_CS | GPIO1 (held high) |
+| CTP_INT | GPIO2 | | CTP_RST | GPIO6 |
+| CTP_SDA | GPIO5 | | CTP_SCL | GPIO7 |
+
+The touch controller (CTP_*) is wired but not used by the firmware. The SD
+card shares the SPI bus, so its CS is held high.
 
 Pins, SPI clock (40 MHz) and `LCD_MADCTL` (colour order / mirroring) are at the
 top of `src/lcd.h`. The layout is the FPGA app's: image number and expected class,

@@ -36,6 +36,8 @@
  *   SW0  frame buffer          up: draw each row on the LCD as it arrives
  *   SW1  LCD SPI at 25 MHz     up: 12.5 MHz (the driver default)
  *   SW2  FIFO read as words    up: byte by byte, plus a separate pixel pass
+ *                                  (RGB888: words = pixels converted by the
+ *                                  hardware, ESP_RXPIX888; needs SW7/SW8 down)
  *   SW3  CRC 4 bytes per step  up: one byte per step
  *   SW4  fast downscale        up: per-pixel version (array update per pixel)
  *   SW5  caches on             up: I- and D-cache off (very slow, DDR2 code)
@@ -188,6 +190,7 @@
  */
 #define SW_BASE             XPAR_AXI_TIMER_0_BASEADDR
 #define SW_HZ               XPAR_AXI_TIMER_0_CLOCK_FREQUENCY
+#define CNN_HZ              150000000U  /* CNN clock (clk_wiz_0 clk_out4, wb_cnn_cdc) */
 #define TMR_TCSR1           0x10U
 #define TMR_TLR1            0x14U
 #define TMR_TCR1            0x18U
@@ -372,6 +375,14 @@ static void lcd_bar(const char *line1, u16 c1, const char *line2)
     lcd_box(LCD_IMG_X, LCD_BAR_Y + LCD_BAR_H / 2, (s32)IMG_W, LCD_BAR_H / 2, line2, LCD_TEXT, 2U);
 }
 
+/* "24.6 ms" below 100 ms, else "140 ms" (the times column is narrow). */
+static void lcd_ms(Str *s, u32 ms10)
+{
+    if (ms10 < 1000U) s_ms10(s, ms10);
+    else s_uint(s, (ms10 + 5U) / 10U);
+    s_str(s, " ms");
+}
+
 /* Bottom band after classification. */
 static void lcd_bottom_result(const char *verdict, u16 color, u32 rx_ms10, u32 cnn_ms10,
                              const s32 *scores)
@@ -380,10 +391,10 @@ static void lcd_bottom_result(const char *verdict, u16 color, u32 rx_ms10, u32 c
     if (!lcd_ok) return;
     lcd_bottom_state(verdict, color);
     lcd_box(LCD_TIMES_X, LCD_BOTTOM_Y + 4, LCD_TIMES_W, 16, "receive", LCD_DIM, 1U);
-    s_reset(&s); s_uint(&s, (rx_ms10 + 5U) / 10U); s_str(&s, " ms");
+    s_reset(&s); lcd_ms(&s, rx_ms10);
     lcd_box(LCD_TIMES_X, LCD_BOTTOM_Y + 20, LCD_TIMES_W, 16, s.buf, LCD_TEXT, 1U);
     lcd_box(LCD_TIMES_X, LCD_BOTTOM_Y + 42, LCD_TIMES_W, 16, "CNN", LCD_DIM, 1U);
-    s_reset(&s); s_uint(&s, (cnn_ms10 + 5U) / 10U); s_str(&s, " ms");
+    s_reset(&s); lcd_ms(&s, cnn_ms10);
     lcd_box(LCD_TIMES_X, LCD_BOTTOM_Y + 58, LCD_TIMES_W, 16, s.buf, LCD_TEXT, 1U);
     for (u32 i = 0; i < 4U; i++) {
         s_reset(&s); s_str(&s, class_names[i]); s_str(&s, " "); s_int(&s, scores[i]);
@@ -480,19 +491,24 @@ static bool read_exact(u8 *buf, u32 len, u32 *got_total)
 }
 
 /* read_exact() for whole 32-bit words (RGB565 rows: 160 words), no unpacking.
- * pixels: read ESP_RXPIX32 (bytes swapped in hardware: RGB565 pixel pairs). */
-static bool read_words_exact(u32 *buf, u32 nwords, bool pixels, u32 *got_total)
+ * kind: RD_WORDS  raw words (ESP_RXDATA32, 4 bytes each)
+ *       RD_PIX565 RGB565 pixel pairs, bytes swapped in hardware (ESP_RXPIX32)
+ *       RD_PIX888 RGB888 pixel pairs converted to RGB565 in hardware
+ *                 (ESP_RXPIX888, 6 bytes each) */
+enum { RD_WORDS, RD_PIX565, RD_PIX888 };
+static bool read_words_exact(u32 *buf, u32 nwords, int kind, u32 *got_total)
 {
     u32 got = 0;
     TickType_t last = xTaskGetTickCount();
 
     while (got < nwords) {
         u32 t0 = stopwatch_now();
-        u32 n = pixels ? MBWB_ESPSPI_readPixels(&buf[got], nwords - got)
-                       : MBWB_ESPSPI_readWords(&buf[got], nwords - got);
+        u32 n = (kind == RD_PIX888) ? MBWB_ESPSPI_readPixels888(&buf[got], nwords - got)
+              : (kind == RD_PIX565) ? MBWB_ESPSPI_readPixels(&buf[got], nwords - got)
+                                    : MBWB_ESPSPI_readWords(&buf[got], nwords - got);
         if (n != 0U) {
             got += n;
-            *got_total += 4U * n;
+            *got_total += ((kind == RD_PIX888) ? 6U : 4U) * n;
             last = xTaskGetTickCount();
             rx_t.fifo += stopwatch_now() - t0;
             continue;
@@ -749,15 +765,19 @@ static void receive_image(u32 index, u32 label, u32 depth)
                               (mode.quad ? STATUS_QUAD : 0U));
 
     for (row = 0; row < IMG_H; row++) {
-        /* SW2: whole 32-bit words from the FIFO (RGB565 only), or bytes.
-         * With the hardware CRC the raw bytes are not needed, so the words
-         * come as ready-made pixel pairs straight into the row (no pass). */
+        /* SW2: whole 32-bit words from the FIFO, or bytes.  With the
+         * hardware CRC (and, for RGB888, the hardware downscale) the raw
+         * bytes are not needed, so the words come as ready-made RGB565 pixel
+         * pairs straight into the row: RGB565 swapped, RGB888 converted, by
+         * the link hardware (no pass over the pixels). */
         const bool words  = mode.fifo_words && depth != 24U;
-        const bool pixels = words && mode.hw_crc;
+        const bool pix888 = mode.fifo_words && depth == 24U && mode.hw_crc && hw_down;
+        const bool pixels = (words && mode.hw_crc) || pix888;
         u16 *const row565 = img_row(row);
-        if (words ? !read_words_exact(pixels ? (u32 *)row565 : row_words, row_length / 4U,
-                                      pixels, &got)
-                  : !read_exact(row_bytes, row_length, &got)) {
+        if (pixels ? !read_words_exact((u32 *)row565, IMG_W / 2U,
+                                       pix888 ? RD_PIX888 : RD_PIX565, &got)
+            : words ? !read_words_exact(row_words, row_length / 4U, RD_WORDS, &got)
+                    : !read_exact(row_bytes, row_length, &got)) {
             ok = false;
             break;
         }
@@ -773,7 +793,7 @@ static void receive_image(u32 index, u32 label, u32 depth)
             /* already in place; streaming: write the pairs to the LCD */
             if (draw) {
                 const u32 *w = (const u32 *)row565;
-                for (u32 i = 0; i < row_length / 4U; i++) {
+                for (u32 i = 0; i < IMG_W / 2U; i++) {
                     MBWB_L_writeReg(MBWB_LCD_BASEADDR, MBWB_LCD_DATA16_REG, w[i] & 0xFFFFU);
                     MBWB_L_writeReg(MBWB_LCD_BASEADDR, MBWB_LCD_DATA16_REG, w[i] >> 16);
                 }
@@ -990,8 +1010,8 @@ static void receive_image(u32 index, u32 label, u32 depth)
     s_reset(&b); s_ms10(&b, to_ms10(t_wake, t_shown));
     xil_printf("          result on screen at %s ms (classified + CPU busy + result drawing %s ms)\r\n",
                a.buf, b.buf);
-    s_reset(&a); s_ms10(&a, to_ms10(0U, cycles));
-    xil_printf("          scores %ld %ld %ld %ld, CNN cycles %lu (%s ms)\r\n",
+    s_reset(&a); s_ms10(&a, (cycles + CNN_HZ / 20000U) / (CNN_HZ / 10000U));
+    xil_printf("          scores %ld %ld %ld %ld, CNN cycles %lu (%s ms at 150 MHz)\r\n",
                (long)scores[0], (long)scores[1], (long)scores[2], (long)scores[3],
                (unsigned long)cycles, a.buf);
 
