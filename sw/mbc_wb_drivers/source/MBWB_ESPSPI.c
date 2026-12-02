@@ -521,6 +521,91 @@ u32 MBWB_ESPSPI_read(u8 *Buffer, u32 MaxLength)
     return Count;
 }
 
+/***** MBWB_ESPSPI_readWords() - Whole 32-bit words straight from the FIFO. *****/
+u32 MBWB_ESPSPI_readWords(u32 *Words, u32 MaxWords)
+{
+    u32 Count = 0U;
+
+    if (RxIntrMode || (Words == NULL))
+    {
+        return 0U;
+    }
+
+    while (Count < MaxWords)
+    {
+        u32 Avail = ESPSPI_rxLevel() >> 2;
+
+        if (Avail == 0U)
+        {
+            break;
+        }
+        if (Avail > (MaxWords - Count))
+        {
+            Avail = MaxWords - Count;
+        }
+        while (Avail-- != 0U)
+        {
+            Words[Count++] = ESPSPI_readReg(MBWB_ESPSPI_RXDATA32_REG);
+        }
+    }
+
+    return Count;
+}
+
+/***** MBWB_ESPSPI_readPixels() - Pixel pairs, bytes swapped by the hardware. *****/
+u32 MBWB_ESPSPI_readPixels(u32 *Words, u32 MaxWords)
+{
+    u32 Count = 0U;
+
+    if (RxIntrMode || (Words == NULL))
+    {
+        return 0U;
+    }
+
+    while (Count < MaxWords)
+    {
+        u32 Avail = ESPSPI_rxLevel() >> 2;
+
+        if (Avail == 0U)
+        {
+            break;
+        }
+        if (Avail > (MaxWords - Count))
+        {
+            Avail = MaxWords - Count;
+        }
+        while (Avail-- != 0U)
+        {
+            Words[Count++] = ESPSPI_readReg(MBWB_ESPSPI_RXPIX32_REG);
+        }
+    }
+
+    return Count;
+}
+
+/***** Hardware CRC-32 and downscaler (wb_esp_spi v2.0) *****/
+void MBWB_ESPSPI_crcRestart(void)
+{
+    ESPSPI_writeReg(MBWB_ESPSPI_RXCRC_REG, 0U);
+}
+
+u32 MBWB_ESPSPI_getCrc(void)
+{
+    return ESPSPI_readReg(MBWB_ESPSPI_RXCRC_REG);
+}
+
+void MBWB_ESPSPI_downscaleStart(bool Enable, bool Depth24)
+{
+    ESPSPI_writeReg(MBWB_ESPSPI_DSCTRL_REG,
+                    (Enable ? MBWB_ESPSPI_DSCTRL_EN_MASK : 0U) |
+                    (Depth24 ? MBWB_ESPSPI_DSCTRL_DEPTH24_MASK : 0U));
+}
+
+u32 MBWB_ESPSPI_getDownscaleCount(void)
+{
+    return ESPSPI_readReg(MBWB_ESPSPI_DSCOUNT_REG) & MBWB_ESPSPI_DSCOUNT_MASK;
+}
+
 /***** MBWB_ESPSPI_readExact() - Wait for Length bytes or an idle timeout. *****/
 u32 MBWB_ESPSPI_readExact(u8 *Buffer, u32 Length, u32 TimeoutUs)
 {

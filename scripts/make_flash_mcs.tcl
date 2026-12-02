@@ -22,7 +22,9 @@
 #   flash_full.mcs             bitstream + application  -> program this
 #   flash_app_only.mcs         application only (bitstream region untouched)
 
-set proj_dir   [pwd]
+# The project folder is the one above this script, wherever Vivado's current
+# directory is (the Tcl console starts in AppData, not in the project).
+set proj_dir   [file normalize [file join [file dirname [info script]] ..]]
 set impl_dir   [file join $proj_dir final_project.runs impl_1]
 set bit_in     [file join $impl_dir mbc_wb_nexys4DDR.bit]
 set mmi        [file join $impl_dir mbc_wb_nexys4DDR.mmi]
@@ -36,6 +38,11 @@ if {[llength $argv] >= 2} {
 }
 if {![info exists flash_boot_elf]} { set flash_boot_elf [file join $proj_dir flash_boot build flash_boot.elf] }
 if {![info exists flash_app_elf]}  { set flash_app_elf  [file join $proj_dir ddr2_test build ddr2_test.elf] }
+# Use the overrides once: a later source in the same Vivado session starts
+# from the defaults again instead of reusing these paths.
+set boot_elf $flash_boot_elf
+set app_elf  $flash_app_elf
+unset flash_boot_elf flash_app_elf
 
 set out_dir   [file join $proj_dir flash]
 set bit_boot  [file join $out_dir mbc_wb_nexys4DDR_boot.bit]
@@ -43,7 +50,7 @@ set app_bin   [file join $out_dir app_image.bin]
 set mcs_full  [file join $out_dir flash_full.mcs]
 set mcs_app   [file join $out_dir flash_app_only.mcs]
 
-foreach f [list $bit_in $mmi $flash_boot_elf $flash_app_elf] {
+foreach f [list $bit_in $mmi $boot_elf $app_elf] {
     if {![file exists $f]} { error "missing input: $f" }
 }
 file mkdir $out_dir
@@ -53,8 +60,8 @@ foreach f [list $bit_boot $app_bin $mcs_full $mcs_app] { file delete -force $f }
 
 # 1. Bootloader into the bitstream's local BRAM.
 #    updatemem exits with status 0 even when it fails, so check its output file.
-puts "== updatemem: $flash_boot_elf -> $bit_boot"
-catch {exec updatemem -force -meminfo $mmi -bit $bit_in -data $flash_boot_elf \
+puts "== updatemem: $boot_elf -> $bit_boot"
+catch {exec updatemem -force -meminfo $mmi -bit $bit_in -data $boot_elf \
     -proc $proc_path -out $bit_boot >@ stdout 2>@ stderr}
 if {![file exists $bit_boot]} {
     error "updatemem failed (see above). If it says the ELF is mapped to 0x88000000,\
@@ -63,9 +70,9 @@ sw/apps/flash_bootloader_lscript.ld (USER_LINKER_SCRIPT in flash_boot/src/UserCo
 }
 
 # 2. Application image.  Python 3 from PATH ("python" on Windows, else "python3").
-puts "== application image: $flash_app_elf -> $app_bin"
+puts "== application image: $app_elf -> $app_bin"
 set py [expr {[auto_execok python] ne "" ? "python" : "python3"}]
-exec $py [file join $proj_dir scripts make_flash_app_image.py] $flash_app_elf $app_bin \
+exec $py [file join $proj_dir scripts make_flash_app_image.py] $app_elf $app_bin \
     >@ stdout 2>@ stderr
 
 # 3. Flash images.  The bitstream ends well before 0x80_0000 (about 3.8 MB

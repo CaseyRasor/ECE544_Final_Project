@@ -90,6 +90,8 @@ extern "C" {
 #define MBWB_REG14  0x0EU
 #define MBWB_REG15  0x0FU
 #define MBWB_REG16  0x10U
+#define MBWB_REG17  0x11U
+#define MBWB_REG18  0x12U
 
 #define MBWB_REG_OFFSET(RegIndex)    ((u32)(RegIndex) << 2U)
 
@@ -250,6 +252,10 @@ extern "C" {
 #define MBWB_ESPSPI_ID_REG              MBWB_REG12  // byte offset 0x30  RO
 #define MBWB_ESPSPI_FIFOSZ_REG          MBWB_REG13  // byte offset 0x34  RO
 #define MBWB_ESPSPI_LASTLEN_REG         MBWB_REG14  // byte offset 0x38  RO
+#define MBWB_ESPSPI_RXCRC_REG           MBWB_REG15  // byte offset 0x3C  RO (write: restart)   v2.0
+#define MBWB_ESPSPI_DSCTRL_REG          MBWB_REG16  // byte offset 0x40  RW (write: restart)   v2.0
+#define MBWB_ESPSPI_DSCOUNT_REG         MBWB_REG17  // byte offset 0x44  RO                    v2.0
+#define MBWB_ESPSPI_RXPIX32_REG         MBWB_REG18  // byte offset 0x48  RO (pops)             v2.0
 
 /* ESPSPI_CTRL fields */
 #define MBWB_ESPSPI_CTRL_RX_IRQ_EN_MASK    0x00000001U
@@ -284,6 +290,12 @@ extern "C" {
 #define MBWB_ESPSPI_TX_FIELD_SHIFT      16U
 
 #define MBWB_ESPSPI_RXDATA_EMPTY_MASK   0x80000000U  // ESPSPI_RXDATA: FIFO was empty
+
+/* ESPSPI_DSCTRL fields (image downscaler, v2.0) */
+#define MBWB_ESPSPI_DSCTRL_EN_MASK      0x00000001U  // process the payload bytes
+#define MBWB_ESPSPI_DSCTRL_DEPTH24_MASK 0x00000002U  // RGB888 (else RGB565)
+#define MBWB_ESPSPI_DSCTRL_DONE_MASK    0x00000100U  // RO: all 320 rows seen
+#define MBWB_ESPSPI_DSCOUNT_MASK        0x00000FFFU  // CNN words written (3072 per image)
 #define MBWB_ESPSPI_ID_VALUE            0x45535049U  // "ESPI"
 
 /* -------------------------------------------------------------------------- */

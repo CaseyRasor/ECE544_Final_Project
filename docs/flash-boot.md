@@ -121,7 +121,7 @@ That failure is expected, and the ID line shows the flash link works.
 prints `no response from the QSPI flash` instead, see *Troubleshooting*.
 
 ### 6. Build the flash files
-In the Vivado Tcl console, from the project folder:
+In the Vivado Tcl console (the script finds the project folder from its own location, so the console's current directory does not matter; give the full path if the console is not in the project folder):
 
 ```tcl
 cd C:/Users/casey/Vivado/final_project

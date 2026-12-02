@@ -42,7 +42,7 @@
  * Wiring (Pmod JB, see the constraints file):
  *   JB4  ESP_CS_N <- ESP32 GPIO10      JB10 ESP_MOSI <- ESP32 GPIO11
  *   JB3  ESP_SCLK <- ESP32 GPIO12      JB9  ESP_MISO -> ESP32 GPIO13
- *   JB2  ESP_ATTN -> ESP32 GPIO9       GND  -- ESP32 GND
+ *   JB1  ESP_ATTN -> ESP32 ATTN GPIO   GND  -- ESP32 GND  (JB2 is quad IO3 since v2.0)
  *   (power the ESP32 from its own USB)
  * SPI mode 0, MSB first, 10 MHz to start (20 MHz max).
  */

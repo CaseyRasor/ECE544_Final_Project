@@ -1,0 +1,6 @@
+.pio/
+managed_components/
+dependencies.lock
+sdkconfig.esp32s3_cnn*
+sdkconfig.old
+include/secrets.h

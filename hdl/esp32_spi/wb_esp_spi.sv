@@ -2,8 +2,8 @@
  * @file	wb_esp_spi.sv
  * @brief	Wishbone SPI-slave peripheral for an ESP32 Wi-Fi co-processor link
  *
- * @date	20-Nov-2026
- * @version	1.0
+ * @date	02-Dec-2026
+ * @version	2.0
  *
  * @detail
  * The ESP32 is the SPI master (mode 0, MSB first) and the FPGA is the slave.
@@ -30,7 +30,15 @@
  *   CMD    [0] WRITE   payload MOSI bytes go to the RX FIFO
  *          [1] READ    payload MISO bytes come from the TX FIFO
  *          [2] MAILBOX bytes 4-7 are stored in ESP_MAILBOX (and MBOX is set)
- *          [7:3] reserved, send 0.  CMD = 0 is a status poll (8 bytes).
+ *          [6:3] reserved, send 0.  CMD = 0 is a status poll (8 bytes).
+ *          [7] QUAD    quad write (v2.0), see below
+ *
+ * Quad write (v2.0): CMD = 0x81, sent on MOSI alone, then the payload on four
+ * lines (IO0 = MOSI, IO1 = MISO, IO2, IO3), two clocks per byte, high nibble
+ * first: the ESP32's half-duplex QIO data phase.  There is no header: the
+ * payload goes straight to the RX FIFO, and the FPGA releases MISO for the
+ * whole transaction.  The ESP32 sizes each quad write from the RX_FREE of a
+ * status poll (minus what it has sent since).  WRITE (bit 0) must be set.
  *   FLAGS  [0] TX_PENDING  TX_AVAIL != 0
  *          [1] RX_EMPTY    the MicroBlaze has read everything sent so far
  *          [2] OVERRUN     payload was dropped (RX FIFO full) - sticky until
@@ -90,6 +98,17 @@
  *   0x34 ESP_FIFOSZ    RO  [15:0] RX FIFO depth, [31:16] TX FIFO depth
  *   0x38 ESP_LASTLEN   RO  payload bytes in the last WRITE transaction
  *                          (including any dropped by OVERRUN)
+ *   0x3C ESP_RXCRC     RW  CRC-32 (zlib, final inversion applied) of every
+ *                          payload byte stored in the RX FIFO since the last
+ *                          write to this register (any value restarts it)
+ *   0x40 ESP_DSCTRL    RW  image downscaler (esp_downscale.sv):
+ *                          [0] EN       process the payload bytes
+ *                          [1] DEPTH24  RGB888 (1) or RGB565 (0) pixels
+ *                          [8] DONE     RO: all 320 rows seen
+ *                          Any write restarts it at row 0.
+ *   0x44 ESP_DSCOUNT   RO  [11:0] 64x64 RGB888 words sent to the CNN (3072 per image)
+ *   0x48 ESP_RXPIX32   RO  as ESP_RXDATA32, with the bytes of each half swapped:
+ *                          two RGB565 pixels (sent high byte first), first in [15:0]
  *
  * Bus notes (same as wb_esp):
  *   - The request is captured on the one-cycle STB, and only one transaction
@@ -99,8 +118,14 @@
  *     that must not block can check ESP_LEVEL first.
  *   - Writes ignore i_wb_sel; use 32-bit accesses (Xil_Out32 / Xil_In32).
  *
- * SPI timing: see esp_spi_slave.sv (v1.1: MISO changes on the falling edge).
- * SCLK <= 20 MHz; start at 10 MHz.
+ * Hardware CRC and downscale (v2.0): every payload byte that enters the RX
+ * FIFO also goes through a CRC-32 and, when ESP_DSCTRL.EN is set, through
+ * esp_downscale, which writes the 64x64 CNN input straight into the CNN
+ * (o_ds_we / o_ds_word, one word at a time in ascending order).  Software then
+ * only copies the pixels out of the FIFO for the LCD.
+ *
+ * SPI timing: see esp_spi_slave.sv (v1.2: MISO flip-flop clocked by SCLK).
+ * SCLK <= 25 MHz; the ESP32 uploader runs it at 20 MHz.
  */
  // SPDX-License-Identifier: MIT
 
@@ -127,9 +152,17 @@ module wb_esp_spi #(
     // ESP32 SPI pins (ESP32 is the master)
     input  logic        ESP_SCLK,
     input  logic        ESP_CS_N,
-    input  logic        ESP_MOSI,	// ESP32 -> FPGA
-    output logic        ESP_MISO,	// FPGA -> ESP32
+    input  logic        ESP_MOSI,	// ESP32 -> FPGA (IO0)
+    output logic        ESP_MISO,	// FPGA -> ESP32 (IO1), driven while ESP_MISO_OE
+    output logic        ESP_MISO_OE,	// 0 during a quad write: the ESP32 drives IO1
+    input  logic        ESP_IO1,	// the MISO pin read back (quad data)
+    input  logic        ESP_IO2,	// quad data
+    input  logic        ESP_IO3,	// quad data
     output logic        ESP_ATTN,	// FPGA -> ESP32 attention request (active high)
+
+    // CNN input words from the downscaler (to wb_cnn)
+    output logic        o_ds_we,
+    output logic [31:0] o_ds_word,
 
     // interrupt (level, active high)
     output logic        o_irq
@@ -153,6 +186,10 @@ module wb_esp_spi #(
     localparam logic [13:0] REG_ID        = 14'h000C;
     localparam logic [13:0] REG_FIFOSZ    = 14'h000D;
     localparam logic [13:0] REG_LASTLEN   = 14'h000E;
+    localparam logic [13:0] REG_RXCRC     = 14'h000F;
+    localparam logic [13:0] REG_DSCTRL    = 14'h0010;
+    localparam logic [13:0] REG_DSCOUNT   = 14'h0011;
+    localparam logic [13:0] REG_RXPIX32   = 14'h0012;
 
     localparam logic [31:0] ESP_ID_VALUE  = 32'h4553_5049;	// "ESPI"
 
@@ -165,9 +202,19 @@ module wb_esp_spi #(
     localparam int CMD_WRITE   = 0;
     localparam int CMD_READ    = 1;
     localparam int CMD_MAILBOX = 2;
+    localparam int CMD_QUAD    = 7;
 
     localparam int RX_DEPTH = 1 << RX_LG;
     localparam int TX_DEPTH = 1 << TX_LG;
+
+    // CRC-32 (zlib: reflected, polynomial 0xEDB88320), one byte, no inversion
+    function automatic logic [31:0] crc32_byte(input logic [31:0] crc, input logic [7:0] b);
+        logic [31:0] c;
+        c = crc ^ {24'h0, b};
+        for (int k = 0; k < 8; k++)
+            c = c[0] ? ((c >> 1) ^ 32'hEDB8_8320) : (c >> 1);
+        return c;
+    endfunction
 
     //--------------------------------------------------------------------------
     // Signals
@@ -250,6 +297,12 @@ module wb_esp_spi #(
     logic        cap_valid;			// rx_dout holds a popped byte this cycle
     logic [31:0] rd_word;
     logic [31:0] rd_word_next;
+    logic        rd_swap;			// RXPIX32: swap the bytes of each half
+
+    // CRC-32 and downscaler
+    logic [31:0] rx_crc;			// running, not inverted
+    logic        ds_start, ds_en, ds_depth24, ds_done;
+    logic [11:0] ds_count;
 
     // interrupts
     logic        rx_irq;
@@ -305,12 +358,22 @@ module wb_esp_spi #(
             cap_idx          <= '0;
             cap_valid        <= 1'b0;
             rd_word          <= '0;
+            rd_swap          <= 1'b0;
+            rx_crc           <= 32'hFFFF_FFFF;
+            ds_start         <= 1'b0;
+            ds_en            <= 1'b0;
+            ds_depth24       <= 1'b0;
         end
         else begin
             o_wb_ack  <= 1'b0;
             rx_flush  <= 1'b0;
             tx_flush  <= 1'b0;
+            ds_start  <= 1'b0;
             cap_valid <= rx_rd;
+
+            // CRC over every byte stored in the RX FIFO (a restart below wins)
+            if (rx_wr)
+                rx_crc <= crc32_byte(rx_crc, spi_rx_byte);
 
             // ---- write sequencer: one byte per cycle into the TX FIFO ----
             if (tx_wr) begin
@@ -330,7 +393,9 @@ module wb_esp_spi #(
                 cap_left <= cap_left - 3'd1;
                 if (cap_left == 3'd1) begin
                     o_wb_ack  <= 1'b1;
-                    o_wb_data <= rd_word_next;
+                    o_wb_data <= rd_swap ? {rd_word_next[23:16], rd_word_next[31:24],
+                                            rd_word_next[7:0],   rd_word_next[15:8]}
+                                         : rd_word_next;
                 end
             end
 
@@ -369,12 +434,19 @@ module wb_esp_spi #(
                                 REG_USER:     user_reg  <= i_wb_data[15:0];
                                 REG_RXTHRESH: rx_thresh <= i_wb_data[15:0];
                                 REG_TXTHRESH: tx_thresh <= i_wb_data[15:0];
+                                REG_RXCRC:    rx_crc    <= 32'hFFFF_FFFF;
+                                REG_DSCTRL: begin
+                                    ds_en      <= i_wb_data[0];
+                                    ds_depth24 <= i_wb_data[1];
+                                    ds_start   <= 1'b1;
+                                end
                                 default: ;	// read-only or unmapped - ignore
                             endcase
                         end
                     endcase
                 end
                 else begin
+                    rd_swap <= (local_word_addr == REG_RXPIX32);
                     case (local_word_addr)
                         REG_RXDATA: begin
                             if (rx_empty) begin
@@ -388,7 +460,7 @@ module wb_esp_spi #(
                                 rd_word  <= '0;
                             end
                         end
-                        REG_RXDATA32: begin
+                        REG_RXDATA32, REG_RXPIX32: begin
                             if (rx_level < 4) begin
                                 o_wb_ack     <= 1'b1;
                                 o_wb_data    <= 32'h0;
@@ -421,6 +493,9 @@ module wb_esp_spi #(
                                 REG_ID:       o_wb_data <= ESP_ID_VALUE;
                                 REG_FIFOSZ:   o_wb_data <= {16'(TX_DEPTH), 16'(RX_DEPTH)};
                                 REG_LASTLEN:  o_wb_data <= last_len;
+                                REG_RXCRC:    o_wb_data <= ~rx_crc;
+                                REG_DSCTRL:   o_wb_data <= {23'h0, ds_done, 6'h0, ds_depth24, ds_en};
+                                REG_DSCOUNT:  o_wb_data <= {20'h0, ds_count};
                                 default:      o_wb_data <= 32'h0;
                             endcase
                         end
@@ -446,7 +521,11 @@ module wb_esp_spi #(
         .i_sclk      (ESP_SCLK),
         .i_cs_n      (ESP_CS_N),
         .i_mosi      (ESP_MOSI),
+        .i_io1       (ESP_IO1),
+        .i_io2       (ESP_IO2),
+        .i_io3       (ESP_IO3),
         .o_miso      (ESP_MISO),
+        .o_miso_oe   (ESP_MISO_OE),
         .i_tx_byte   (tx_next),
         .o_cs_active (spi_cs_active),
         .o_start     (spi_start),
@@ -455,7 +534,8 @@ module wb_esp_spi #(
         .o_tx_load   (spi_tx_load),
         .o_tx_commit (spi_tx_commit),
         .o_rx_valid  (spi_rx_valid),
-        .o_rx_byte   (spi_rx_byte)
+        .o_rx_byte   (spi_rx_byte),
+        .o_quad      ()
     );
 
     //--------------------------------------------------------------------------
@@ -534,6 +614,10 @@ module wb_esp_spi #(
             else if (spi_rx_valid) begin
                 if (rx_idx != 4'(HDR_LEN))
                     rx_idx <= rx_idx + 4'd1;
+
+                // a quad write has no header: payload follows the command byte
+                if ((rx_idx == 4'd0) && spi_rx_byte[CMD_QUAD])
+                    rx_idx <= 4'(HDR_LEN);
 
                 case (rx_idx)
                     4'd0: cmd <= spi_rx_byte;
@@ -627,6 +711,23 @@ module wb_esp_spi #(
                 tx_hold_valid <= 1'b0;
         end
     end
+
+    //--------------------------------------------------------------------------
+    // Downscaler: payload bytes -> 64x64 RGB888 CNN input
+    //--------------------------------------------------------------------------
+    esp_downscale u_ds (
+        .i_clk     (i_clk),
+        .i_rst     (i_reset),
+        .i_start   (ds_start),
+        .i_enable  (ds_en),
+        .i_depth24 (ds_depth24),
+        .i_valid   (rx_wr),
+        .i_byte    (spi_rx_byte),
+        .o_we      (o_ds_we),
+        .o_word    (o_ds_word),
+        .o_count   (ds_count),
+        .o_done    (ds_done)
+    );
 
     //--------------------------------------------------------------------------
     // Attention output

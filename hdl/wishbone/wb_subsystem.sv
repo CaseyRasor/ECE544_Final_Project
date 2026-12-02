@@ -61,7 +61,7 @@ module wb_subsystem (
     LCD_SCLK, LCD_MOSI, LCD_CS_N, LCD_DC, LCD_RST_N, LCD_BL,
 
     // ESP32 SPI link
-    ESP_SCLK, ESP_CS_N, ESP_MOSI, ESP_MISO, ESP_ATTN,
+    ESP_SCLK, ESP_CS_N, ESP_MOSI, ESP_MISO, ESP_MISO_OE, ESP_IO1, ESP_IO2, ESP_IO3, ESP_ATTN,
 
     // debug output
     wb_debug
@@ -126,7 +126,11 @@ module wb_subsystem (
     input  logic ESP_SCLK;		// SPI clock from the ESP32 (mode 0)
     input  logic ESP_CS_N;		// chip select from the ESP32 (asserted low)
     input  logic ESP_MOSI;		// ESP32 -> FPGA data
-    output logic ESP_MISO;		// FPGA -> ESP32 data
+    output logic ESP_MISO;		// FPGA -> ESP32 data (IO1)
+    output logic ESP_MISO_OE;		// drive ESP_MISO (0 during a quad write)
+    input  logic ESP_IO1;		// the MISO pin read back: quad data
+    input  logic ESP_IO2;		// quad data
+    input  logic ESP_IO3;		// quad data
     output logic ESP_ATTN;		// FPGA -> ESP32 attention request (active high)
 
     // debug outputs
@@ -174,6 +178,10 @@ module wb_subsystem (
     logic [31:0] o_cnn_addr, o_cnn_data;
     logic [31:0] i_cnn_data;
     logic	 cnn_irq;	// inference done / error (level, if enabled)
+
+    // CNN input words from the ESP32 link's downscaler straight into the CNN
+    logic	 ds_we;
+    logic [31:0] ds_word;
 
     // ------------------------------------------------------------
     // RGB LED port mapping
@@ -404,7 +412,14 @@ module wb_subsystem (
 	.ESP_CS_N(ESP_CS_N),
 	.ESP_MOSI(ESP_MOSI),
 	.ESP_MISO(ESP_MISO),
+	.ESP_MISO_OE(ESP_MISO_OE),
+	.ESP_IO1(ESP_IO1),
+	.ESP_IO2(ESP_IO2),
+	.ESP_IO3(ESP_IO3),
 	.ESP_ATTN(ESP_ATTN),
+
+	.o_ds_we(ds_we),
+	.o_ds_word(ds_word),
 
 	.o_irq(esp_irq)
     );
@@ -426,7 +441,10 @@ module wb_subsystem (
 	.o_wb_ack(i_cnn_ack),
 	.o_wb_data(i_cnn_data),
 
-	.o_irq(cnn_irq)
+	.o_irq(cnn_irq),
+
+	.i_px_we(ds_we),
+	.i_px_word(ds_word)
     );
 
     // IRQs

@@ -18,7 +18,8 @@
  *      (0 bird, 1 cat, 2 dog, 3 horse, 0xFF unknown), DD = pixel depth:
  *      0 (legacy RGB565), 16 (RGB565) or 24 (RGB888).
  *   2. This app sets STATUS_IMAGE in the user status word when it is ready.
- *      STATUS_RGB888 (0x0008) is always set to advertise RGB888 support.
+ *      STATUS_RGB888 (0x0008) is always set to advertise RGB888 support;
+ *      STATUS_QUAD (0x0010) invites quad writes (SW6 down; wb_esp_spi v2.0).
  *   3. The ESP32 WRITEs 204,800 RGB565 bytes (high byte first) or 307,200
  *      RGB888 bytes (R, G, B, no alpha), row-major.
  *   4. This app clears STATUS_IMAGE and replies
@@ -28,12 +29,38 @@
  *      and keeps the result on screen for IMAGE_HOLD_MS before it looks at
  *      the next mailbox (the ESP32 waits for STATUS_IMAGE meanwhile).
  *
- * Streaming: the LCD window is set to the image area once, then each 640-byte
- * (RGB565) or 960-byte (RGB888)
- * row is read from the link and written to the LCD as it arrives, so no frame
- * buffer is needed.  Flow control is automatic: when the LCD FIFO is full its
- * bus ACK waits, this task stops reading, the link RX FIFO fills, and the
- * ESP32 waits for RX_FREE.
+ * Demo modes (slide switches, read at the start of each image; LEDs 0-5 show
+ * them).  All switches down is the fastest version; each switch up turns one
+ * speed-up off again, so its effect shows in the timing:
+ *
+ *   SW0  frame buffer          up: draw each row on the LCD as it arrives
+ *   SW1  LCD SPI at 25 MHz     up: 12.5 MHz (the driver default)
+ *   SW2  FIFO read as words    up: byte by byte, plus a separate pixel pass
+ *   SW3  CRC 4 bytes per step  up: one byte per step
+ *   SW4  fast downscale        up: per-pixel version (array update per pixel)
+ *   SW5  caches on             up: I- and D-cache off (very slow, DDR2 code)
+ *   SW6  quad SPI              up: single-line SPI (the ESP32 decides from
+ *                                  STATUS_QUAD; it needs the IO2/IO3 wires)
+ *   SW7  hardware CRC-32       up: CRC in software (SW3 picks the version)
+ *   SW8  hardware downscale    up: downscale in software (SW4 picks the
+ *                                  version) and load the CNN row by row
+ *
+ * Hardware receive path (wb_esp_spi v2.0, SW7 and SW8 down): the peripheral
+ * computes the CRC-32 of the payload and downscales it into the CNN input as
+ * the bytes enter its RX FIFO, so the CPU only copies the pixels out (as
+ * ready-made RGB565 pixel pairs, ESP_RXPIX32) into the frame buffer or onto
+ * the LCD.  The CNN can start as soon as the last row has been read.
+ *
+ * Frame buffer: each 640-byte (RGB565) or 960-byte (RGB888) row is read from
+ * the link, CRC'd, converted to RGB565 into a 200 KB frame buffer in DDR2 and
+ * added to the CNN input.  The LCD is not touched while the image arrives, so
+ * the receive runs close to the link speed and the CNN starts the moment the
+ * last row is in; the image is drawn from the frame buffer while the CNN runs.
+ *
+ * Streaming (SW0 up): the LCD window is set to the image area once and each
+ * row is written to the LCD as it arrives, so the receive is limited by the
+ * LCD.  Flow control is automatic either way: when this task falls behind, the
+ * link RX FIFO fills and the ESP32 waits for RX_FREE.
  *
  * CNN input: while the rows stream past, every 5x5 block of the 320x320
  * image is averaged into one pixel of a 64x64 RGB888 image (320 / 64 = 5).
@@ -43,8 +70,9 @@
  * before it can start.  (Box average; the model was trained on PIL-bilinear
  * resizes, so this is a choice to revisit.)
  *
- * While the CNN runs, the CPU draws "Classifying..." and prints the receive
- * report, so that work overlaps inference.
+ * While the CNN runs, the CPU draws the image (frame buffer) or
+ * "Classifying..." (streaming) and prints the receive report, so that work
+ * overlaps inference.
  *
  * Timing: counter 1 of AXI timer 0 runs free at 100 MHz as a stopwatch
  * (counter 0 of each timer belongs to the BSP, see SW_BASE).  The CNN's done
@@ -56,23 +84,31 @@
  * how long the CPU was still busy after it finished, the result drawing, and
  * when the result was on screen.
  *
- * LCD (landscape 480 x 320):
- *     x   0.. 79   image number and expected class
- *     x  80..399   the 320 x 320 image; result bar over its bottom 64 rows
- *     x 400..479   PASS/FAIL, receive and CNN times, the four scores
+ * LCD (portrait 320 x 480; the screen is mounted upright):
+ *     y   0.. 79   image number and expected class
+ *     y  80..399   the 320 x 320 image; result bar over its bottom 64 rows
+ *     y 400..479   PASS/FAIL, receive and CNN times, the four scores
  *
- * Sources: this file, MBWB_ESPSPI.c, MBWB_LCD.c, MBWB_LCD_font.c
+ * Seven-segment display: "rEAd4" once the app is ready for images (until
+ * then it shows the hardware's reset text), then after each image the CNN
+ * time on the left four digits and the receive time on the right four, in ms
+ * (one decimal below 1000 ms).  "Err" marks a failed receive or CNN run.
+ *
+ * Sources: this file, MBWB_BIO.c, MBWB_ESPSPI.c, MBWB_LCD.c, MBWB_LCD_font.c,
+ *          MBWB_SSEG.c
  *          (MBWB_CNN.h is header-only)
  */
 /* SPDX-License-Identifier: MIT */
 
 #include <string.h>
 #include "FreeRTOS.h"
+#include "MBWB_BIO.h"
 #include "task.h"
 #include "MBWB_CNN.h"
 #include "MBWB_ESPSPI.h"
 #include "MBWB_HW.h"
 #include "MBWB_LCD.h"
+#include "MBWB_SSEG.h"
 #include "xil_cache.h"
 #include "xil_io.h"
 #include "xil_printf.h"
@@ -92,13 +128,40 @@
 #define CNN_BLOCK           (IMG_W / CNN_W)                 /* 5 */
 #define CNN_ID_VALUE        0x434E4E33U                     /* "CNN3" */
 
-#define LCD_ROTATION        MBWB_LCD_ROTATION_LANDSCAPE_FLIPPED	/* as the other apps */
-#define LCD_W               480
-#define LCD_H               320
-#define LCD_IMG_X           80
-#define LCD_IMG_Y           0
-#define LCD_SIDE_W          LCD_IMG_X                       /* 80 px panels */
-#define LCD_RIGHT_X         (LCD_IMG_X + (s32)IMG_W)        /* 400 */
+/* Portrait: the landscape-flipped picture the other apps use, turned 90
+ * degrees clockwise (each rotation step turns it 90 degrees clockwise).  If
+ * the screen is upside down, use MBWB_LCD_ROTATION_PORTRAIT_FLIPPED. */
+#define LCD_ROTATION        MBWB_LCD_ROTATION_PORTRAIT
+/* LCD SPI clock = 100 MHz / (2 * (DIV + 1)): 1 = 25 MHz, 2 = 16.7 MHz, 3 = 12.5 MHz
+ * (driver default).  A 320x320 image is 1.64 Mbit, so the LCD alone needs
+ * 131 ms at 12.5 MHz but 66 ms at 25 MHz.  The ST7796S datasheet asks for
+ * <= 15 MHz writes, but most modules run faster; if the picture shows
+ * speckles or wrong colours, use 2 (or 3). */
+#define LCD_CLKDIV          1U
+#define LCD_CLKDIV_SLOW     3U          /* SW1 up: the driver default */
+
+/* Demo switches (see the header comment): up = that speed-up off. */
+#define SW_STREAM           0x0001U
+#define SW_LCD_SLOW         0x0002U
+#define SW_FIFO_BYTES       0x0004U
+#define SW_CRC_BYTES        0x0008U
+#define SW_DOWN_SLOW        0x0010U
+#define SW_NO_CACHE         0x0020U
+#define SW_SINGLE           0x0040U
+#define SW_CRC_SW           0x0080U
+#define SW_DOWN_SW          0x0100U
+#define SW_MODES            0x01FFU
+#define LCD_W               320
+#define LCD_H               480
+#define LCD_IMG_X           0
+#define LCD_IMG_Y           80
+#define LCD_PANEL_H         LCD_IMG_Y                       /* 80 px bands */
+#define LCD_BOTTOM_Y        (LCD_IMG_Y + (s32)IMG_H)        /* 400 */
+#define LCD_STATE_W         120                             /* bottom band: */
+#define LCD_TIMES_X         LCD_STATE_W                     /*  state | times | scores */
+#define LCD_TIMES_W         100
+#define LCD_SCORES_X        (LCD_TIMES_X + LCD_TIMES_W)     /* 220 */
+#define LCD_SCORES_W        (LCD_W - LCD_SCORES_X)          /* 100 */
 #define LCD_BAR_H           64                              /* two scale-2 lines */
 #define LCD_BAR_Y           (LCD_IMG_Y + (s32)IMG_H - LCD_BAR_H)
 
@@ -113,6 +176,7 @@
 #define STATUS_READY        0x0001U
 #define STATUS_IMAGE        0x0004U
 #define STATUS_RGB888       0x0008U         /* capability, always advertised */
+#define STATUS_QUAD         0x0010U         /* ESP32 may send quad writes (v2.0) */
 #define MBOX_CMD(w)         ((w) >> 24)
 #define MBOX_IMAGE          0x02U
 
@@ -139,9 +203,23 @@ static bool lcd_ok, cnn_ok;
 static TaskHandle_t image_task_handle;
 static volatile u32 irq_causes;
 
-static u32  crc_table[256];
-static u8   row_bytes[IMG_ROW_BYTES];
-static u16  row_px[IMG_W];
+static u32  crc_tab[4][256];                             /* slice-by-4 tables */
+static u32  row_words[IMG_ROW_BYTES / 4U];               /* one row off the wire */
+#define     row_bytes ((u8 *)row_words)                  /* same row as bytes */
+static u16  row_px[IMG_W] __attribute__((aligned(4)));  /* streaming: one LCD row */
+static u16  frame[IMG_W * IMG_H];                        /* RGB565 image, 200 KB, DDR2 */
+
+/* Demo modes, read from the switches at the start of each image. */
+typedef struct {
+    u16  sw;
+    bool buffered, lcd_fast, fifo_words, crc4, down_fast, caches;
+    bool quad, hw_crc, hw_down;
+} Mode;
+static Mode mode = { 0U, true, true, true, true, true, true, true, true, true };
+static bool caches_on;                                   /* set by caches_enable() */
+static void caches_enable(void);
+static void caches_disable(void);
+static u8   exp5[32], exp6[64];                          /* 5/6-bit -> 8-bit */
 static u16  acc_r[CNN_W], acc_g[CNN_W], acc_b[CNN_W];   /* 5x5 sums, <= 6375 */
 static u8   cnn_img[CNN_INPUT_BYTES];                    /* 64 x 64 x RGB888 */
 
@@ -201,19 +279,41 @@ static u32 to_ms10(u32 from, u32 to)
 
 /* ---------------- CRC-32 (zlib), same as fpga_crc32() on the ESP32 ---------------- */
 
+/* CRC-32 tables (slice-by-4) and the RGB565 channel expansion tables. */
 static void crc_init(void)
 {
     for (u32 i = 0; i < 256U; i++) {
         u32 c = i;
         for (int k = 0; k < 8; k++) c = (c & 1U) ? (0xEDB88320U ^ (c >> 1)) : (c >> 1);
-        crc_table[i] = c;
+        crc_tab[0][i] = c;
     }
+    for (u32 i = 0; i < 256U; i++) {
+        for (u32 t = 1; t < 4U; t++) {
+            u32 c = crc_tab[t - 1U][i];
+            crc_tab[t][i] = (c >> 8) ^ crc_tab[0][c & 0xFFU];
+        }
+    }
+    for (u32 i = 0; i < 32U; i++) exp5[i] = (u8)((i << 3) | (i >> 2));
+    for (u32 i = 0; i < 64U; i++) exp6[i] = (u8)((i << 2) | (i >> 4));
 }
 
-/* Running CRC without the final inversion: start at 0xFFFFFFFF, invert at the end. */
-static u32 crc_update(u32 crc, const u8 *p, u32 n)
+/* Running CRC-32 without the final inversion (start at 0xFFFFFFFF, invert at
+ * the end), four bytes per step.  Each word holds the bytes in arrival order
+ * with the first one in bits [7:0] (MicroBlaze is little-endian). */
+static u32 crc_update_words(u32 crc, const u32 *w, u32 n)
 {
-    while (n--) crc = crc_table[(crc ^ *p++) & 0xFFU] ^ (crc >> 8);
+    while (n--) {
+        crc ^= *w++;
+        crc = crc_tab[3][crc & 0xFFU] ^ crc_tab[2][(crc >> 8) & 0xFFU] ^
+              crc_tab[1][(crc >> 16) & 0xFFU] ^ crc_tab[0][crc >> 24];
+    }
+    return crc;
+}
+
+/* The same CRC one byte per step (SW3 up: the original version). */
+static u32 crc_update_bytes(u32 crc, const u8 *p, u32 n)
+{
+    while (n--) crc = crc_tab[0][(crc ^ *p++) & 0xFFU] ^ (crc >> 8);
     return crc;
 }
 
@@ -232,31 +332,32 @@ static void lcd_waiting(void)
 {
     if (!lcd_ok) return;
     MBWB_LCD_fillScreen(LCD_BG);
-    lcd_box(0, 120, LCD_W, 40, "Waiting for images", LCD_BUSY, 2U);
-    lcd_box(0, 160, LCD_W, 24, "type /img all in the ESP32 monitor", LCD_DIM, 1U);
+    lcd_box(0, 200, LCD_W, 40, "Waiting for images", LCD_BUSY, 2U);
+    lcd_box(0, 240, LCD_W, 24, "type /img all in the ESP32 monitor", LCD_DIM, 1U);
 }
 
-/* Left panel: image number and expected class. */
-static void lcd_left(u32 index, u32 label)
+/* Top band: image number (left half) and expected class (right half). */
+static void lcd_top(u32 index, u32 label)
 {
     Str s;
+    const s32 half = LCD_W / 2;
     if (!lcd_ok) return;
-    MBWB_LCD_fillRect(0, 0, LCD_SIDE_W, LCD_H, LCD_BG);
-    lcd_box(0, 40, LCD_SIDE_W, 20, "IMAGE", LCD_DIM, 1U);
+    MBWB_LCD_fillRect(0, 0, LCD_W, LCD_PANEL_H, LCD_BG);
+    lcd_box(0, 6, half, 20, "IMAGE", LCD_DIM, 1U);
     s_reset(&s); s_uint(&s, index);
-    lcd_box(0, 64, LCD_SIDE_W, 64, s.buf, LCD_TEXT, 4U);
+    lcd_box(0, 26, half, 50, s.buf, LCD_TEXT, 3U);
     if (label < 4U) {
-        lcd_box(0, 180, LCD_SIDE_W, 20, "expected", LCD_DIM, 1U);
-        lcd_box(0, 204, LCD_SIDE_W, 36, class_names[label], LCD_TEXT, 2U);
+        lcd_box(half, 6, half, 20, "expected", LCD_DIM, 1U);
+        lcd_box(half, 30, half, 40, class_names[label], LCD_TEXT, 2U);
     }
 }
 
-/* Right panel heading only ("receiving", "FAILED", ...). */
-static void lcd_right_state(const char *state, u16 color)
+/* Bottom band, state part only ("rx...", "FAILED", ...); clears the band. */
+static void lcd_bottom_state(const char *state, u16 color)
 {
     if (!lcd_ok) return;
-    MBWB_LCD_fillRect(LCD_RIGHT_X, 0, LCD_SIDE_W, LCD_H, LCD_BG);
-    lcd_box(LCD_RIGHT_X, 24, LCD_SIDE_W, 36, state, color, 2U);
+    MBWB_LCD_fillRect(0, LCD_BOTTOM_Y, LCD_W, LCD_PANEL_H, LCD_BG);
+    lcd_box(0, LCD_BOTTOM_Y, LCD_STATE_W, LCD_PANEL_H, state, color, 2U);
 }
 
 /* Result bar over the bottom of the image: one or two scale-2 lines. */
@@ -271,24 +372,71 @@ static void lcd_bar(const char *line1, u16 c1, const char *line2)
     lcd_box(LCD_IMG_X, LCD_BAR_Y + LCD_BAR_H / 2, (s32)IMG_W, LCD_BAR_H / 2, line2, LCD_TEXT, 2U);
 }
 
-/* Right panel after classification. */
-static void lcd_right_result(const char *verdict, u16 color, u32 rx_ms10, u32 cnn_ms10,
+/* Bottom band after classification. */
+static void lcd_bottom_result(const char *verdict, u16 color, u32 rx_ms10, u32 cnn_ms10,
                              const s32 *scores)
 {
     Str s;
     if (!lcd_ok) return;
-    lcd_right_state(verdict, color);
-    lcd_box(LCD_RIGHT_X, 90, LCD_SIDE_W, 16, "receive", LCD_DIM, 1U);
+    lcd_bottom_state(verdict, color);
+    lcd_box(LCD_TIMES_X, LCD_BOTTOM_Y + 4, LCD_TIMES_W, 16, "receive", LCD_DIM, 1U);
     s_reset(&s); s_uint(&s, (rx_ms10 + 5U) / 10U); s_str(&s, " ms");
-    lcd_box(LCD_RIGHT_X, 106, LCD_SIDE_W, 16, s.buf, LCD_TEXT, 1U);
-    lcd_box(LCD_RIGHT_X, 130, LCD_SIDE_W, 16, "CNN", LCD_DIM, 1U);
+    lcd_box(LCD_TIMES_X, LCD_BOTTOM_Y + 20, LCD_TIMES_W, 16, s.buf, LCD_TEXT, 1U);
+    lcd_box(LCD_TIMES_X, LCD_BOTTOM_Y + 42, LCD_TIMES_W, 16, "CNN", LCD_DIM, 1U);
     s_reset(&s); s_uint(&s, (cnn_ms10 + 5U) / 10U); s_str(&s, " ms");
-    lcd_box(LCD_RIGHT_X, 146, LCD_SIDE_W, 16, s.buf, LCD_TEXT, 1U);
-    lcd_box(LCD_RIGHT_X, 186, LCD_SIDE_W, 16, "scores", LCD_DIM, 1U);
+    lcd_box(LCD_TIMES_X, LCD_BOTTOM_Y + 58, LCD_TIMES_W, 16, s.buf, LCD_TEXT, 1U);
     for (u32 i = 0; i < 4U; i++) {
         s_reset(&s); s_str(&s, class_names[i]); s_str(&s, " "); s_int(&s, scores[i]);
-        lcd_box(LCD_RIGHT_X, 204 + 18 * (s32)i, LCD_SIDE_W, 18, s.buf, LCD_TEXT, 1U);
+        lcd_box(LCD_SCORES_X, LCD_BOTTOM_Y + 4 + 18 * (s32)i, LCD_SCORES_W, 18, s.buf, LCD_TEXT, 1U);
     }
+}
+
+/* ---------------- seven-segment display ---------------- */
+
+#define SS_BLANK            MBWB_SSEG_CC_SPACE
+
+/* "rEAd4" on the left five digits: there is no 'y' character code. */
+static void sseg_ready(void)
+{
+    (void)MBWB_SSEG_setAllDigits(MBWB_SSEG_HI, MBWB_SSEG_CC_LCR, MBWB_SSEG_CC_E,
+                                 MBWB_SSEG_CC_A, MBWB_SSEG_CC_D, MBWB_SSEG_DP_NONE);
+    (void)MBWB_SSEG_setAllDigits(MBWB_SSEG_LO, MBWB_SSEG_CC_4, SS_BLANK,
+                                 SS_BLANK, SS_BLANK, MBWB_SSEG_DP_NONE);
+}
+
+/* One bank (4 digits): " Err". */
+static void sseg_err(MBWB_SSEG_banks_t bank)
+{
+    (void)MBWB_SSEG_setAllDigits(bank, SS_BLANK, MBWB_SSEG_CC_E, MBWB_SSEG_CC_LCR,
+                                 MBWB_SSEG_CC_LCR, MBWB_SSEG_DP_NONE);
+}
+
+static void sseg_blank(MBWB_SSEG_banks_t bank)
+{
+    (void)MBWB_SSEG_setAllDigits(bank, SS_BLANK, SS_BLANK, SS_BLANK, SS_BLANK,
+                                 MBWB_SSEG_DP_NONE);
+}
+
+/* One bank: a time in 0.1 ms units, right-aligned.  Below 1000 ms it shows
+ * one decimal ("14.2", "312.5"); from 1000 ms whole ms, capped at 9999. */
+static void sseg_ms10(MBWB_SSEG_banks_t bank, u32 ms10)
+{
+    u32 v = ms10;
+    u32 shown = 2U;                         /* digits always shown ("0.0") */
+    MBWB_SSEG_decpts_t dp = MBWB_SSEG_DP_1; /* point after digit 1 */
+    MBWB_SSEG_charcodes_t d[4];
+
+    if (ms10 > 9999U) {
+        v = (ms10 + 5U) / 10U;
+        if (v > 9999U) v = 9999U;
+        shown = 1U;
+        dp = MBWB_SSEG_DP_NONE;
+    }
+    for (u32 i = 0; i < 4U; i++) {          /* d[0] = rightmost digit */
+        d[i] = (v == 0U && i >= shown) ? SS_BLANK : (MBWB_SSEG_charcodes_t)(v % 10U);
+        v /= 10U;
+    }
+    (void)MBWB_SSEG_setAllDigits(bank, d[3], d[2], d[1], d[0], dp);
 }
 
 /* ---------------- receive timing breakdown (stopwatch counts) ---------------- */
@@ -331,21 +479,50 @@ static bool read_exact(u8 *buf, u32 len, u32 *got_total)
     return true;
 }
 
+/* read_exact() for whole 32-bit words (RGB565 rows: 160 words), no unpacking.
+ * pixels: read ESP_RXPIX32 (bytes swapped in hardware: RGB565 pixel pairs). */
+static bool read_words_exact(u32 *buf, u32 nwords, bool pixels, u32 *got_total)
+{
+    u32 got = 0;
+    TickType_t last = xTaskGetTickCount();
+
+    while (got < nwords) {
+        u32 t0 = stopwatch_now();
+        u32 n = pixels ? MBWB_ESPSPI_readPixels(&buf[got], nwords - got)
+                       : MBWB_ESPSPI_readWords(&buf[got], nwords - got);
+        if (n != 0U) {
+            got += n;
+            *got_total += 4U * n;
+            last = xTaskGetTickCount();
+            rx_t.fifo += stopwatch_now() - t0;
+            continue;
+        }
+        if ((xTaskGetTickCount() - last) > pdMS_TO_TICKS(IMAGE_TIMEOUT_MS)) return false;
+        taskYIELD();
+        rx_t.wait += stopwatch_now() - t0;
+    }
+    return true;
+}
+
 /* "[img n] receive 642.1 ms = wait .. + fifo .. + crc .. + swap .. + lcd .. + down .. + other .." */
 static void print_rx_timing(u32 index, u32 total)
 {
     const u32 parts[7] = { rx_t.wait, rx_t.fifo, rx_t.crc, rx_t.swap, rx_t.lcd, rx_t.down, rx_t.load };
-    static const char *const names[7] = { "SPI wait", "FIFO read", "CRC", "swap", "LCD", "downscale",
-                                          "CNN load" };
+    /* "pixels" = building RGB565 pixels; "LCD" = writing them to the LCD
+     * (streaming; with whole-word FIFO reads both happen in one pass and
+     * count as LCD). */
+    static const char *const names[7] = { "SPI wait", "FIFO read", "CRC", "pixels", "LCD",
+                                          "downscale", "CNN load" };
     u32 sum = 0;
     Str s;
 
     s_reset(&s); s_ms10(&s, to_ms10(0U, total));
     xil_printf("[img %lu] receive %s ms =", (unsigned long)index, s.buf);
     for (u32 i = 0; i < 7U; i++) {
+        if (parts[i] == 0U) continue;   /* e.g. no separate swap on the RGB565 path */
         sum += parts[i];
         s_reset(&s); s_ms10(&s, to_ms10(0U, parts[i]));
-        xil_printf("%s %s %s", (i == 0U) ? "" : " +", names[i], s.buf);
+        xil_printf("%s %s %s", (sum == parts[i]) ? "" : " +", names[i], s.buf);
     }
     s_reset(&s); s_ms10(&s, to_ms10(0U, (total > sum) ? total - sum : 0U));
     xil_printf(" + other %s ms\r\n", s.buf);
@@ -389,12 +566,56 @@ static bool cnn_init(void)
     return true;
 }
 
+/* Every 5th image row completes a CNN row: average the 5x5 sums into it. */
+static void downscale_finish(u32 row)
+{
+    if ((row % CNN_BLOCK) == CNN_BLOCK - 1U) {
+        u8 *out = &cnn_img[(row / CNN_BLOCK) * CNN_W * 3U];
+        const u32 n = CNN_BLOCK * CNN_BLOCK, half = n / 2U;
+        for (u32 bx = 0; bx < CNN_W; bx++) {
+            *out++ = (u8)((acc_r[bx] + half) / n);
+            *out++ = (u8)((acc_g[bx] + half) / n);
+            *out++ = (u8)((acc_b[bx] + half) / n);
+            acc_r[bx] = acc_g[bx] = acc_b[bx] = 0U;
+        }
+    }
+}
+
 /*
  * Add one image row to the 5x5 block sums; emit a CNN row every 5th image row.
  * RGB888 rows are summed from the raw received bytes (full precision); only the
- * LCD copy in row_px is quantized.  RGB565 rows expand 5/6-bit channels to 8 bits.
+ * LCD copy is quantized.  RGB565 rows expand 5/6-bit channels to 8 bits
+ * (exp5/exp6: the same values as (v << 3) | (v >> 2) and (v << 2) | (v >> 4)).
+ * Each block's 5 pixels are summed in registers, then added to the arrays once.
  */
-static void downscale_row(u32 row, u32 depth)
+static void downscale_row(u32 row, u32 depth, const u16 *row565)
+{
+    if (depth == 24U) {
+        const u8 *p = row_bytes;
+        for (u32 bx = 0; bx < CNN_W; bx++, p += 3U * CNN_BLOCK) {
+            u32 r = 0, g = 0, b = 0;
+            for (u32 k = 0; k < 3U * CNN_BLOCK; k += 3U) {
+                r += p[k]; g += p[k + 1U]; b += p[k + 2U];
+            }
+            acc_r[bx] += (u16)r; acc_g[bx] += (u16)g; acc_b[bx] += (u16)b;
+        }
+    } else {
+        const u16 *p = row565;
+        for (u32 bx = 0; bx < CNN_W; bx++, p += CNN_BLOCK) {
+            u32 r = 0, g = 0, b = 0;
+            for (u32 k = 0; k < CNN_BLOCK; k++) {
+                u32 px = p[k];
+                r += exp5[px >> 11]; g += exp6[(px >> 5) & 0x3FU]; b += exp5[px & 0x1FU];
+            }
+            acc_r[bx] += (u16)r; acc_g[bx] += (u16)g; acc_b[bx] += (u16)b;
+        }
+    }
+    downscale_finish(row);
+}
+
+/* The original per-pixel version (SW4 up): same result, one array update and
+ * one channel expansion per pixel. */
+static void downscale_row_slow(u32 row, u32 depth, const u16 *row565)
 {
     u32 bx = 0, sub = 0;
 
@@ -404,7 +625,7 @@ static void downscale_row(u32 row, u32 depth)
             acc_g[bx] += row_bytes[3U * x + 1U];
             acc_b[bx] += row_bytes[3U * x + 2U];
         } else {
-            u32 p  = row_px[x];
+            u32 p  = row565[x];
             u32 r5 = p >> 11, g6 = (p >> 5) & 0x3FU, b5 = p & 0x1FU;
             acc_r[bx] += (u16)((r5 << 3) | (r5 >> 2));
             acc_g[bx] += (u16)((g6 << 2) | (g6 >> 4));
@@ -412,17 +633,7 @@ static void downscale_row(u32 row, u32 depth)
         }
         if (++sub == CNN_BLOCK) { sub = 0; bx++; }
     }
-
-    if ((row % CNN_BLOCK) == CNN_BLOCK - 1U) {
-        u8 *out = &cnn_img[(row / CNN_BLOCK) * CNN_W * 3U];
-        const u32 n = CNN_BLOCK * CNN_BLOCK, half = n / 2U;
-        for (bx = 0; bx < CNN_W; bx++) {
-            *out++ = (u8)((acc_r[bx] + half) / n);
-            *out++ = (u8)((acc_g[bx] + half) / n);
-            *out++ = (u8)((acc_b[bx] + half) / n);
-            acc_r[bx] = acc_g[bx] = acc_b[bx] = 0U;
-        }
-    }
+    downscale_finish(row);
 }
 
 /*
@@ -445,6 +656,57 @@ static void cnn_load_row(u32 by)
 
 /* ---------------- one image ---------------- */
 
+/* Where image row `row` goes in RGB565: the frame buffer, or the one-row
+ * buffer that is written to the LCD straight away (streaming). */
+static inline u16 *img_row(u32 row)
+{
+    return mode.buffered ? &frame[row * IMG_W] : row_px;
+}
+
+/* Frame buffer mode: draw the first `rows` rows of the frame buffer. */
+static void lcd_draw_frame(u32 rows)
+{
+    if (!lcd_ok || rows == 0U) return;
+    MBWB_LCD_setWindow((u32)LCD_IMG_X, (u32)LCD_IMG_Y,
+                       (u32)LCD_IMG_X + IMG_W - 1U, (u32)LCD_IMG_Y + rows - 1U);
+    MBWB_LCD_writePixels(frame, rows * IMG_W);
+}
+
+/* Read the demo switches, show them on LEDs 0-5 and apply them. */
+static void read_mode(u32 index)
+{
+    u16 sw = MBWB_BIO_getSwitches() & SW_MODES;
+
+    mode.sw         = sw;
+    mode.buffered   = (sw & SW_STREAM) == 0U;
+    mode.lcd_fast   = (sw & SW_LCD_SLOW) == 0U;
+    mode.fifo_words = (sw & SW_FIFO_BYTES) == 0U;
+    mode.crc4       = (sw & SW_CRC_BYTES) == 0U;
+    mode.down_fast  = (sw & SW_DOWN_SLOW) == 0U;
+    mode.caches     = (sw & SW_NO_CACHE) == 0U;
+    mode.quad       = (sw & SW_SINGLE) == 0U;
+    mode.hw_crc     = (sw & SW_CRC_SW) == 0U;
+    mode.hw_down    = (sw & SW_DOWN_SW) == 0U;
+    MBWB_BIO_setLEDs(sw);
+
+    if (lcd_ok) MBWB_LCD_setClockDivider(mode.lcd_fast ? LCD_CLKDIV : LCD_CLKDIV_SLOW);
+    if (mode.caches && !caches_on) caches_enable();
+    else if (!mode.caches && caches_on) caches_disable();
+
+    xil_printf("[img %lu] modes (SW8..0 = %c%c%c%c%c%c%c%c%c): %s, SPI %s, LCD %s MHz, FIFO %s, "
+               "CRC %s, downscale %s, caches %s\r\n", (unsigned long)index,
+               (sw & 0x100U) ? '1' : '0', (sw & 0x80U) ? '1' : '0', (sw & 0x40U) ? '1' : '0',
+               (sw & 0x20U) ? '1' : '0', (sw & 0x10U) ? '1' : '0', (sw & 0x08U) ? '1' : '0',
+               (sw & 0x04U) ? '1' : '0', (sw & 0x02U) ? '1' : '0', (sw & 0x01U) ? '1' : '0',
+               mode.buffered ? "frame buffer" : "streaming",
+               mode.quad ? "quad offered" : "single-line",
+               mode.lcd_fast ? "25" : "12.5",
+               mode.fifo_words ? "words" : "bytes",
+               mode.hw_crc ? "hardware" : mode.crc4 ? "software 4 bytes/step" : "software 1 byte/step",
+               mode.hw_down ? "hardware" : mode.down_fast ? "software fast" : "software per pixel",
+               mode.caches ? "on" : "off");
+}
+
 static void receive_image(u32 index, u32 label, u32 depth)
 {
     /* Bytes per row on the wire: 640 (RGB565) or 960 (RGB888), no padding. */
@@ -457,11 +719,12 @@ static void receive_image(u32 index, u32 label, u32 depth)
 
     xil_printf("[img %lu] receiving (expected %s)...\r\n", (unsigned long)index,
                (label < 4U) ? class_names[label] : "?");
+    read_mode(index);
 
     /* Side panels first: once the window is set, only pixels may follow. */
-    lcd_left(index, label);
-    lcd_right_state("rx...", LCD_BUSY);
-    if (lcd_ok) {
+    lcd_top(index, label);
+    lcd_bottom_state("rx...", LCD_BUSY);
+    if (lcd_ok && !mode.buffered) {
         MBWB_LCD_setWindow((u32)LCD_IMG_X, (u32)LCD_IMG_Y,
                            (u32)LCD_IMG_X + IMG_W - 1U, (u32)LCD_IMG_Y + IMG_H - 1U);
     }
@@ -472,49 +735,110 @@ static void receive_image(u32 index, u32 label, u32 depth)
     /* ABORT (harmless when idle) clears the CNN's loaded-bytes count, so a
      * previous partial load cannot block this image's START. */
     if (cnn_ok) MBWB_CNN_Write(CNN_COMMAND, 2U);
+    /* Hardware CRC and downscaler (SW7/SW8 down) restart before the first
+     * byte; the downscaler writes the CNN input itself (after the ABORT). */
+    const bool hw_down = mode.hw_down && cnn_ok;
+    MBWB_ESPSPI_crcRestart();
+    MBWB_ESPSPI_downscaleStart(hw_down, depth == 24U);
 
     /* Stopwatch starts as the FPGA tells the ESP32 to send the image. */
     stopwatch_init();
+    const u32 xfers0 = MBWB_ESPSPI_getTransferCount();
     u32 t_start = stopwatch_now();
-    MBWB_ESPSPI_setUserStatus(STATUS_READY | STATUS_IMAGE | STATUS_RGB888);
+    MBWB_ESPSPI_setUserStatus(STATUS_READY | STATUS_IMAGE | STATUS_RGB888 |
+                              (mode.quad ? STATUS_QUAD : 0U));
 
     for (row = 0; row < IMG_H; row++) {
-        if (!read_exact(row_bytes, row_length, &got)) {
+        /* SW2: whole 32-bit words from the FIFO (RGB565 only), or bytes.
+         * With the hardware CRC the raw bytes are not needed, so the words
+         * come as ready-made pixel pairs straight into the row (no pass). */
+        const bool words  = mode.fifo_words && depth != 24U;
+        const bool pixels = words && mode.hw_crc;
+        u16 *const row565 = img_row(row);
+        if (words ? !read_words_exact(pixels ? (u32 *)row565 : row_words, row_length / 4U,
+                                      pixels, &got)
+                  : !read_exact(row_bytes, row_length, &got)) {
             ok = false;
             break;
         }
         u32 ta = stopwatch_now();
-        crc = crc_update(crc, row_bytes, row_length);   /* CRC over the raw wire bytes */
+        /* CRC over the raw wire bytes (row_words and row_bytes are the same row) */
+        if (!mode.hw_crc)
+            crc = mode.crc4 ? crc_update_words(crc, row_words, row_length / 4U)
+                            : crc_update_bytes(crc, row_bytes, row_length);
         u32 tb = stopwatch_now();
-        if (depth == 24U) {
-            /* LCD copy only: RGB888 -> RGB565.  CRC and CNN use the raw bytes. */
-            for (u32 x = 0; x < IMG_W; x++) {
-                const u8 *rgb = &row_bytes[3U * x];
-                row_px[x] = (u16)(((u32)(rgb[0] >> 3) << 11) |
-                                  ((u32)(rgb[1] >> 2) << 5) | (rgb[2] >> 3));
+        const bool draw = lcd_ok && !mode.buffered;
+        u32 tc, td;
+        if (pixels) {
+            /* already in place; streaming: write the pairs to the LCD */
+            if (draw) {
+                const u32 *w = (const u32 *)row565;
+                for (u32 i = 0; i < row_length / 4U; i++) {
+                    MBWB_L_writeReg(MBWB_LCD_BASEADDR, MBWB_LCD_DATA16_REG, w[i] & 0xFFFFU);
+                    MBWB_L_writeReg(MBWB_LCD_BASEADDR, MBWB_LCD_DATA16_REG, w[i] >> 16);
+                }
             }
+            tc = td = stopwatch_now();
+            if (draw) rx_t.lcd += tc - tb;
+        } else if (words) {
+            /* One pass: build each pixel from the word (wire order is high
+             * byte first) and, when streaming, write it straight to the LCD. */
+            u16 *px = row565;
+            if (draw) {
+                for (u32 i = 0; i < row_length / 4U; i++) {
+                    u32 w  = row_words[i];
+                    u32 p0 = ((w & 0xFFU) << 8) | ((w >> 8) & 0xFFU);
+                    u32 p1 = ((w >> 8) & 0xFF00U) | (w >> 24);
+                    MBWB_L_writeReg(MBWB_LCD_BASEADDR, MBWB_LCD_DATA16_REG, p0);
+                    MBWB_L_writeReg(MBWB_LCD_BASEADDR, MBWB_LCD_DATA16_REG, p1);
+                    *px++ = (u16)p0;
+                    *px++ = (u16)p1;
+                }
+            } else {
+                for (u32 i = 0; i < row_length / 4U; i++) {
+                    u32 w = row_words[i];
+                    *px++ = (u16)(((w & 0xFFU) << 8) | ((w >> 8) & 0xFFU));
+                    *px++ = (u16)(((w >> 8) & 0xFF00U) | (w >> 24));
+                }
+            }
+            tc = td = stopwatch_now();
+            if (draw) rx_t.lcd  += tc - tb;
+            else      rx_t.swap += tc - tb;
         } else {
-            for (u32 x = 0; x < IMG_W; x++) {
-                row_px[x] = (u16)((row_bytes[2U * x] << 8) | row_bytes[2U * x + 1U]);
+            if (depth == 24U) {
+                /* LCD copy only: RGB888 -> RGB565.  CRC and CNN use the raw bytes. */
+                for (u32 x = 0; x < IMG_W; x++) {
+                    const u8 *rgb = &row_bytes[3U * x];
+                    row565[x] = (u16)(((u32)(rgb[0] >> 3) << 11) |
+                                      ((u32)(rgb[1] >> 2) << 5) | (rgb[2] >> 3));
+                }
+            } else {
+                for (u32 x = 0; x < IMG_W; x++) {
+                    row565[x] = (u16)((row_bytes[2U * x] << 8) | row_bytes[2U * x + 1U]);
+                }
             }
+            tc = stopwatch_now();
+            if (draw) MBWB_LCD_writePixels(row565, IMG_W);
+            td = stopwatch_now();
+            rx_t.swap += tc - tb;
+            rx_t.lcd  += td - tc;
         }
-        u32 tc = stopwatch_now();
-        if (lcd_ok) MBWB_LCD_writePixels(row_px, IMG_W);
-        u32 td = stopwatch_now();
-        downscale_row(row, depth);
+        /* SW8 up: software downscale.  Every 5th image row completes a CNN
+         * row: send it to the CNN now, while the rest is still arriving. */
+        if (!hw_down) {
+            if (mode.down_fast) downscale_row(row, depth, row565);
+            else                downscale_row_slow(row, depth, row565);
+        }
         u32 te = stopwatch_now();
-        /* Every 5th image row completes a CNN row: send it to the CNN now,
-         * while the rest of the image is still arriving and being drawn. */
-        if (cnn_ok && (row % CNN_BLOCK) == CNN_BLOCK - 1U) cnn_load_row(row / CNN_BLOCK);
+        if (!hw_down && cnn_ok && (row % CNN_BLOCK) == CNN_BLOCK - 1U) cnn_load_row(row / CNN_BLOCK);
         u32 tf = stopwatch_now();
         rx_t.crc  += tb - ta;
-        rx_t.swap += tc - tb;
-        rx_t.lcd  += td - tc;
         rx_t.down += te - td;
         rx_t.load += tf - te;
     }
 
     u32 t_rx = stopwatch_now();
+    const u32 xfers = (MBWB_ESPSPI_getTransferCount() - xfers0) & 0xFFFFU;
     MBWB_ESPSPI_setUserStatus(STATUS_READY | STATUS_RGB888);
 
     if (!ok) {
@@ -522,7 +846,17 @@ static void receive_image(u32 index, u32 label, u32 depth)
         vTaskDelay(pdMS_TO_TICKS(100));
         MBWB_ESPSPI_flushRx();
     }
-    crc = ~crc;
+    crc = mode.hw_crc ? MBWB_ESPSPI_getCrc() : ~crc;
+
+    /* The hardware downscaler must have written the whole CNN input (the
+     * CNN would refuse START otherwise).  Then stop it until the next image. */
+    u32 ds_words = hw_down ? MBWB_ESPSPI_getDownscaleCount() : 0U;
+    MBWB_ESPSPI_downscaleStart(false, false);
+    if (ok && hw_down && ds_words != CNN_INPUT_BYTES / 4U) {
+        xil_printf("[img %lu] downscaler wrote %lu of %lu CNN input words\r\n", (unsigned long)index,
+                   (unsigned long)ds_words, (unsigned long)(CNN_INPUT_BYTES / 4U));
+        ok = false;
+    }
 
     u32 errors = MBWB_ESPSPI_getErrors();
     if (errors != 0U) {
@@ -550,11 +884,13 @@ static void receive_image(u32 index, u32 label, u32 depth)
         MBWB_CNN_Write(CNN_COMMAND, 1U);                    /* START */
     }
 
-    /* ---- while the CNN runs: status drawing and console output ---- */
+    /* ---- while the CNN runs: draw the image (buffered) or a status bar ---- */
     u32 t_ov0 = stopwatch_now();
-    if (classify) {
+    if (mode.buffered) {
+        lcd_draw_frame(row);                /* the rows that arrived */
+    } else if (classify) {
         lcd_bar("Classifying...", LCD_BUSY, NULL);
-        lcd_right_state("CNN...", LCD_BUSY);
+        lcd_bottom_state("CNN...", LCD_BUSY);
     }
     u32 t_ov1 = stopwatch_now();
     s_reset(&s); s_ms10(&s, to_ms10(t_start, t_rx));
@@ -563,10 +899,22 @@ static void receive_image(u32 index, u32 label, u32 depth)
                ok ? "" : " - INCOMPLETE",
                (errors & MBWB_ESPSPI_ERR_OVERRUN) ? " (RX overrun)" : "");
     print_rx_timing(index, t_rx - t_start);
+    /* How the ESP32 paced the image: SPI transactions (writes and status
+     * polls), and the link rate seen by the FPGA. */
+    {
+        u32 ms10 = to_ms10(t_start, t_rx);
+        u32 kbps = ms10 ? (got * 80U) / ms10 : 0U;          /* bytes per 0.1 ms * 8 = kbit/s */
+        xil_printf("[img %lu] link: %lu SPI transactions (%lu bytes each on average), %lu kbit/s\r\n",
+                   (unsigned long)index, (unsigned long)xfers,
+                   (unsigned long)(xfers ? got / xfers : 0U), (unsigned long)kbps);
+    }
     u32 t_ov2 = stopwatch_now();
 
     if (!classify) {
-        lcd_right_state(ok ? "no CNN" : "FAILED", ok ? LCD_BUSY : LCD_BAD);
+        lcd_bottom_state(ok ? "no CNN" : "FAILED", ok ? LCD_BUSY : LCD_BAD);
+        sseg_blank(MBWB_SSEG_HI);
+        if (ok) sseg_ms10(MBWB_SSEG_LO, to_ms10(t_start, t_rx));
+        else    sseg_err(MBWB_SSEG_LO);
         vTaskDelay(pdMS_TO_TICKS(IMAGE_HOLD_MS));
         return;
     }
@@ -582,7 +930,9 @@ static void receive_image(u32 index, u32 label, u32 depth)
                    (unsigned)MBWB_CNN_Read(CNN_ERROR));
         reply("CLASS error\r\n");
         lcd_bar("CNN error", LCD_BAD, NULL);
-        lcd_right_state("FAILED", LCD_BAD);
+        lcd_bottom_state("FAILED", LCD_BAD);
+        sseg_err(MBWB_SSEG_HI);
+        sseg_ms10(MBWB_SSEG_LO, to_ms10(t_start, t_rx));
         vTaskDelay(pdMS_TO_TICKS(IMAGE_HOLD_MS));
         return;
     }
@@ -605,7 +955,9 @@ static void receive_image(u32 index, u32 label, u32 depth)
     s_reset(&l1); s_str(&l1, "Classified as "); s_str(&l1, class_names[cls]);
     s_reset(&l2); s_str(&l2, "in "); s_ms10(&l2, total10); s_str(&l2, " ms");
     lcd_bar(l1.buf, color, l2.buf);
-    lcd_right_result(verdict, color, rx10, cnn10, scores);
+    lcd_bottom_result(verdict, color, rx10, cnn10, scores);
+    sseg_ms10(MBWB_SSEG_HI, cnn10);         /* left: CNN */
+    sseg_ms10(MBWB_SSEG_LO, rx10);          /* right: receive */
     u32 t_shown = stopwatch_now();
 
     /* "CLASS <i> <class> <ms> ms <verdict>" for the ESP32 */
@@ -632,8 +984,8 @@ static void receive_image(u32 index, u32 label, u32 depth)
     s_reset(&a); s_ms10(&a, to_ms10(t_ov0, t_ov1));
     s_reset(&b); s_ms10(&b, to_ms10(t_ov1, t_ov2));
     s_reset(&c); s_ms10(&c, to_ms10(t_done, t_wake));
-    xil_printf("          during the CNN: LCD status %s + console %s ms (CPU still busy %s ms after it finished)\r\n",
-               a.buf, b.buf, c.buf);
+    xil_printf("          during the CNN: %s %s + console %s ms (CPU still busy %s ms after it finished)\r\n",
+               mode.buffered ? "LCD image" : "LCD status", a.buf, b.buf, c.buf);
     s_reset(&a); s_ms10(&a, to_ms10(t_start, t_shown));
     s_reset(&b); s_ms10(&b, to_ms10(t_wake, t_shown));
     xil_printf("          result on screen at %s ms (classified + CPU busy + result drawing %s ms)\r\n",
@@ -669,18 +1021,22 @@ static void image_task(void *unused)
 #endif
 
     crc_init();
+    (void)MBWB_BIO_initialize(MBWB_BIO_BASEADDR);
 
     lcd_ok = (MBWB_LCD_initialize(MBWB_LCD_BASEADDR) == XST_SUCCESS);
     xil_printf("LCD         %s\r\n", lcd_ok ? "ok" : "not found - console only");
-    if (lcd_ok) MBWB_LCD_setRotation(LCD_ROTATION);
+    if (lcd_ok) {
+        MBWB_LCD_setRotation(LCD_ROTATION);
+        MBWB_LCD_setClockDivider(LCD_CLKDIV);
+    }
     lcd_waiting();
 
     cnn_ok = cnn_init();
-    if (!cnn_ok && lcd_ok) lcd_box(0, 200, LCD_W, 24, "CNN not found - display only", LCD_BAD, 1U);
+    if (!cnn_ok && lcd_ok) lcd_box(0, 280, LCD_W, 24, "CNN not found - display only", LCD_BAD, 1U);
 
     if (MBWB_ESPSPI_initialize(MBWB_ESPSPI_BASEADDR) != XST_SUCCESS) {
         xil_printf("ESP32 link  not found - check the bitstream\r\n");
-        if (lcd_ok) lcd_box(0, 224, LCD_W, 24, "ESP32 link not found", LCD_BAD, 1U);
+        if (lcd_ok) lcd_box(0, 304, LCD_W, 24, "ESP32 link not found", LCD_BAD, 1U);
         vTaskSuspend(NULL);
     }
     MBWB_ESPSPI_flushRx();
@@ -689,6 +1045,8 @@ static void image_task(void *unused)
     MBWB_ESPSPI_setAttentionAuto(true);         /* polled mode: no link interrupt */
     stopwatch_init();
     MBWB_ESPSPI_setUserStatus(STATUS_READY | STATUS_RGB888);
+    (void)MBWB_SSEG_initialize(MBWB_SSEG_BASEADDR);
+    sseg_ready();
     reply("FPGA image app ready\r\n");
     xil_printf("ESP32 link  ready - type /img all in the ESP32 serial monitor\r\n");
 
@@ -744,6 +1102,19 @@ static void caches_enable(void)
     Xil_DCacheInvalidate();
     Xil_DCacheEnable();
 #endif
+    caches_on = true;
+}
+
+/* SW5 up: both caches off (the D-cache is flushed first). */
+static void caches_disable(void)
+{
+#if defined(XPAR_MICROBLAZE_USE_DCACHE) && (XPAR_MICROBLAZE_USE_DCACHE != 0)
+    Xil_DCacheDisable();
+#endif
+#if defined(XPAR_MICROBLAZE_USE_ICACHE) && (XPAR_MICROBLAZE_USE_ICACHE != 0)
+    Xil_ICacheDisable();
+#endif
+    caches_on = false;
 }
 
 int main(void)
