@@ -1,0 +1,8 @@
+# env:esp32s3_cnn_psram120 - octal PSRAM at 120 MHz DDR instead of 80 MHz.
+# Experimental in ESP-IDF: the timing is tuned at boot, and a temperature
+# change of roughly 20 C afterwards can make PSRAM accesses fail.
+CONFIG_IDF_EXPERIMENTAL_FEATURES=y
+CONFIG_SPIRAM_SPEED_120M=y
+# ESP-IDF pairs octal PSRAM at 120 MHz (MSPI core clock 240 MHz) only with
+# flash at 120 MHz (needs the flash chip's high-performance mode) or 40 MHz.
+CONFIG_ESPTOOLPY_FLASHFREQ_40M=y

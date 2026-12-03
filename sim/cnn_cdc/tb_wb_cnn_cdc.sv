@@ -10,7 +10,9 @@
  *     CYC held to ACK); BUSY protection while running
  *  3. frame 1: image through the stream port, in back-to-back word pairs
  *     (exercises the 2-entry crossing queue)
- *  every tensor byte is checked against TFLite, then scores, IRQ and W1C.
+ *  every stored tensor byte is checked at its position against the golden
+ *  stream (layer 0 is folded into the first conv and never stored), then
+ *  scores, IRQ and W1C.
  */
 module tb_wb_cnn_cdc;
     reg clk=0, cclk=0, reset=1;
@@ -33,7 +35,9 @@ module tb_wb_cnn_cdc;
     reg [31:0] image [0:12287];
     reg [7:0] golden [0:461059];
     reg [7:0] expect_scores [0:3];
+    reg seen [0:461059];
     integer checked=0, frame=0, accesses=0, cycles_total=0;
+    `include "cnn_tensors.vh"
     string path;
     reg [31:0] q;
 
@@ -55,14 +59,20 @@ module tb_wb_cnn_cdc;
         transfer(1,a,d,unused);
     endtask
 
-    always @(posedge cclk) if(dut.u_cnn.core.trace_valid) begin
-        for(integer b=0;b<dut.u_cnn.core.trace_bytes;b=b+1) begin
-            if(dut.u_cnn.core.trace_data[b*8 +: 8] !== golden[checked])
-                $fatal(1,"frame=%0d layer=%0d addr=%0d expected=%h actual=%h",
-                    frame,dut.u_cnn.core.trace_layer,dut.u_cnn.core.trace_addr+b,
-                    golden[checked],dut.u_cnn.core.trace_data[b*8 +: 8]);
-            checked=checked+1;
-        end
+    // 8 pixel slots x 2 lane halves per CNN clock, checked by NHWC position
+    always @(posedge cclk) if(dut.u_cnn.core.st_v) begin
+        for(integer s=0;s<8;s=s+1) if(dut.u_cnn.core.st_mask[s])
+            for(integer h=0;h<2;h=h+1) if(h==0 || dut.u_cnn.core.lanes16) begin
+                integer a;
+                a = TENSOR_BASE[dut.u_cnn.core.layer] + (dut.u_cnn.core.r_n0[13]+s)*dut.u_cnn.core.oc
+                    + dut.u_cnn.core.r_ch[13] + h*8 + dut.u_cnn.core.r_l[13];
+                if(a<49152 || a>=TENSOR_BYTES || seen[a]) $fatal(1,"frame=%0d bad store flat=%0d",frame,a);
+                seen[a]=1;
+                if(dut.u_cnn.core.fb[s][h] !== golden[a])
+                    $fatal(1,"frame=%0d layer=%0d flat=%0d expected=%h actual=%h",
+                        frame,dut.u_cnn.core.layer,a,golden[a],dut.u_cnn.core.fb[s][h]);
+                checked=checked+1;
+            end
     end
 
     initial begin
@@ -82,6 +92,7 @@ module tb_wb_cnn_cdc;
             $readmemh({FIX,$sformatf("golden_%0d.mem",frame)},golden);
             $readmemh({FIX,$sformatf("scores_%0d.mem",frame)},expect_scores);
             checked=0;
+            for(integer i=0;i<TENSOR_BYTES;i=i+1) seen[i]=0;
             if(frame==0) for(integer i=0;i<12288;i=i+1) wr(4096+i*4,image[i]);
             else begin
                 for(integer i=0;i<12288;i=i+2) begin
@@ -108,7 +119,7 @@ module tb_wb_cnn_cdc;
                 if($signed(q)!=$signed(expect_scores[i])) $fatal(1,"frame %0d score %0d",frame,i);
             end
             transfer(0,24,0,q);
-            if(checked != 461060) $fatal(1,"traced %0d bytes, expected 461060",checked);
+            if(checked != TENSOR_BYTES-49152) $fatal(1,"stored %0d bytes, expected %0d",checked,TENSOR_BYTES-49152);
             $display("FRAME %0d PASS: %0d tensor bytes match, %0d CNN cycles",frame,checked,q);
             wr(16,3);
             repeat(4) @(negedge clk);

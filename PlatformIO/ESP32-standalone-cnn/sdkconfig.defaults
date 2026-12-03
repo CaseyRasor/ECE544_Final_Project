@@ -30,6 +30,31 @@ CONFIG_HTTPD_MAX_URI_LEN=512
 # ESP-NN: S3 vector kernels (sdkconfig.ansi switches to plain C).
 CONFIG_NN_OPTIMIZED=y
 
-# Console on UART0 only (the DevKitC's USB-UART port, a CH343 on this board).
-CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+# Console on the S3's built-in USB port (USB-Serial-JTAG), which is also the
+# programming port on this board and carries the test link (src/test_link.h).
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+
+# The 128x128 model's tensor arena (~135 KB) wants internal RAM: let Wi-Fi and
+# lwIP put their buffers in PSRAM instead, use fewer static (internal) Wi-Fi
+# buffers, and keep Wi-Fi/lwIP code out of IRAM, which shares the S3's SRAM.
+# Wi-Fi upload time is not part of the CNN timing, so this costs nothing there.
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+# Ordinary mallocs above 4 KB go to PSRAM, keeping internal RAM for stacks and DMA.
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6
+CONFIG_ESP_WIFI_RX_BA_WIN=8
+CONFIG_ESP_WIFI_IRAM_OPT=n
+CONFIG_ESP_WIFI_RX_IRAM_OPT=n
+CONFIG_LWIP_IRAM_OPTIMIZATION=n
+CONFIG_ESP_PHY_IRAM_OPT=n
+CONFIG_LOG_IN_IRAM=n
+# mDNS and LittleFS (they never write flash from their own stacks) in PSRAM.
+CONFIG_MDNS_TASK_CREATE_FROM_SPIRAM=y
+CONFIG_MDNS_MEMORY_ALLOC_SPIRAM=y
+CONFIG_LITTLEFS_MALLOC_STRATEGY_SPIRAM=y
+
+# ESP-NN dual-core splitting (esp_nn_dual_core_enable in cnn.cpp): the CNN runs
+# on core 1 and ESP-NN hands half of each split layer to a worker on core 0.
+# Its stack goes to PSRAM so internal RAM stays with the tensor arena and Wi-Fi.
+CONFIG_NN_DUAL_CORE_WORKER_STACK_PSRAM=y
