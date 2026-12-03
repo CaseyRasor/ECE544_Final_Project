@@ -4,7 +4,7 @@ if {[llength $argv] < 1 || ![file isdirectory [lindex $argv 0]]} {
     error "Pass the mbc_wb custom IP repository directory as the first argument"
 }
 set ip_repo [file normalize [lindex $argv 0]]
-set out [expr {[llength $argv] > 1 ? [file normalize [lindex $argv 1]] : [file join $root build fpga128]}]
+set out [expr {[llength $argv] > 1 ? [file normalize [lindex $argv 1]] : [file join $root build fpga128 impl]}]
 file mkdir $out
 set board_repo ""
 if {[llength $argv] > 2} {
