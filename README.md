@@ -191,7 +191,7 @@ Platforms and applications aren't in the repo; create them from the sources:
 
 | App | OS | What it does |
 |---|---|---|
-| `test_mbwb_esp_image_freertos.c` | FreeRTOS | **Main demo** (Vitis app `ddr2_test`). Receives images from the Wi-Fi uploader (RGB565 or RGB888) or the bridge firmware (`/img all`, RGB565), buffers them in DDR2 (or streams them onto the LCD), classifies them with the CNN, and shows the class, PASS/FAIL against the expected class, the scores and the end-to-end time. Holds each result for 3 s (`IMAGE_HOLD_MS`). The console prints a receive / CNN timing breakdown; the seven-segment display shows the CNN and receive times. Switches 0–8 turn individual speed-ups off for the demo (see *Demo switches*). The console also prints how the ESP32 paced the image (`link: N SPI transactions, kbit/s`). |
+| `test_mbwb_esp_image_freertos.c` | FreeRTOS | **Main demo** (Vitis app `ddr2_test`). Receives images from the Wi-Fi uploader (RGB565, RGB888, or baseline JPEG) or the bridge firmware (`/img all`, RGB565), buffers them in DDR2 (or streams them onto the LCD), classifies them with the CNN, and shows the class, PASS/FAIL against the expected class, the scores and the end-to-end time. Holds each result for 3 s (`IMAGE_HOLD_MS`). The console prints a receive / CNN timing breakdown; the seven-segment display shows the CNN and receive times. Switches 0–8 turn individual speed-ups off for the demo (see *Demo switches*). The console also prints how the ESP32 paced the image (`link: N SPI transactions, kbit/s`). |
 | `test_mbwb_cnn_freertos.c` | FreeRTOS | CNN self-test: ID, weight-ROM CRC, the 5 images from `cnn_test_images.h` in polling and interrupt mode against the TFLite reference scores. Shows each image and its result on the LCD. Expects the 8-lane core (420,695 cycles, ROM CRC `0xd4492aeb`). |
 | `flash_bootloader.c` | standalone | Not a test: the QSPI flash bootloader (Vitis app `flash_boot`, linked into local BRAM with `flash_bootloader_lscript.ld`). See [docs/flash-boot.md](docs/flash-boot.md). |
 | `test_mbwb_espspi_lcd.c` | standalone | Link echo and bulk test, with each message drawn on the LCD |
@@ -259,6 +259,10 @@ All switches down is the fastest version. Each switch up turns one speed-up off 
 
 #### 3b. Wi-Fi uploader (`ESP32-image-uploader`)
 A web page hosted on the ESP32 (LittleFS) lets you choose a photo, select the expected animal, crop a square and pick 16- or 24-bit colour. The browser converts the image to 320×320 raw pixels; the ESP32 buffers it in PSRAM and forwards it over SPI. The page reports success once the FPGA's byte count and CRC-32 match. The classification appears on the LCD and in the ESP32 serial monitor.
+
+After confirming the crop, enable **JPEG compression** to encode a 320 × 320 baseline 4:2:0 JPEG in the browser. Quality starts at 95% and is adjustable. The WASM encoder is stored in LittleFS and works over the ESP32 access point. The JPEG bytes travel unchanged over Wi-Fi and SPI. The updated `ddr2_test` MicroBlaze app checks the compressed CRC-32, decodes into RGB565, and uses the existing software area filter before starting the CNN. Rebuild and load that app to enable JPEG. The raw upload paths continue to work with the older app.
+
+The browser reports elapsed time from HTTP submission through the FPGA receipt, plus SPI payload time. The ESP32 serial log at 115200 baud reports HTTP file receive, SPI payload transfer, SPI delivery through the FPGA reply, and total time from file receive start through the reply. JPEG SPI delivery includes FPGA decode and CNN-input preparation. The MicroBlaze console reports receive and decode timings separately.
 
 The [ESP32 image uploader](https://github.com/jvandag/ESP32-image-uploader) is a Git submodule. Run `git submodule update --init -- PlatformIO/ESP32-image-uploader` from the project root to populate it. Its own `.gitignore` keeps `.pio/`, `web/node_modules/`, `data/` and `include/secrets.h` out of Git.
 

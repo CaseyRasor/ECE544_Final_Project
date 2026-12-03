@@ -10,7 +10,7 @@
  * in the ESP32 serial monitor.
  *
  * Also works with the Wi-Fi web uploader (PlatformIO/ESP32-image-uploader),
- * which can send RGB565 or RGB888.
+ * which can send RGB565, RGB888 or baseline JPEG over SPI.
  *
  * IMAGE protocol (must match PlatformIO/ESP32_bridge/src/main.c and
  * PlatformIO/ESP32-image-uploader/src/SpiLink.cpp):
@@ -107,6 +107,9 @@
 #include "task.h"
 #include "MBWB_CNN.h"
 #include "MBWB_ESPSPI.h"
+#ifdef ENABLE_JPEG_UPLOAD
+#include "jpeg_frame.h"
+#endif
 #include "MBWB_HW.h"
 #include "MBWB_LCD.h"
 #include "MBWB_SSEG.h"
@@ -179,6 +182,17 @@
 #define STATUS_QUAD         0x0010U         /* ESP32 may send quad writes (v2.0) */
 #define MBOX_CMD(w)         ((w) >> 24)
 #define MBOX_IMAGE          0x02U
+#define MBOX_JPEG           0x03U
+#ifdef ENABLE_JPEG_UPLOAD
+#define STATUS_JPEG         0x0020U
+static union {
+    u32 words[JPEG_FRAME_MAX_BYTES / sizeof(u32)];
+    u8 bytes[JPEG_FRAME_MAX_BYTES];
+} jpeg_payload;
+#else
+#define STATUS_JPEG         0U
+#endif
+#define STATUS_IDLE         (STATUS_READY | STATUS_RGB888 | STATUS_JPEG)
 
 /*
  * Stopwatch: AXI timer 0, counter 1, counting up and wrapping (42.9 s at
@@ -694,19 +708,44 @@ static void read_mode(u32 index)
                mode.caches ? "on" : "off");
 }
 
-static void receive_image(u32 index, u32 label, u32 depth)
+#ifdef ENABLE_JPEG_UPLOAD
+static u32 jpeg_be32(const u8 *bytes)
+{
+    return ((u32)bytes[0] << 24) | ((u32)bytes[1] << 16) | ((u32)bytes[2] << 8) | bytes[3];
+}
+
+/* Receive the length and sender CRC, then read exactly that many JPEG bytes.
+ * Whole FIFO words are little-endian on MicroBlaze. Only the tail needs byte reads. */
+static bool receive_jpeg_payload(u32 *got, u32 *crc)
+{
+    u8 metadata[8];
+    u32 header_bytes = 0;
+    if (!read_exact(metadata, sizeof(metadata), &header_bytes)) return false;
+    const u32 count = jpeg_be32(metadata);
+    if (count < 4U || count > JPEG_FRAME_MAX_BYTES) return false;
+    const u32 words = count / 4U;
+    if (!read_words_exact(jpeg_payload.words, words, RD_WORDS, got) ||
+        !read_exact(jpeg_payload.bytes + *got, count - *got, got)) return false;
+    const u32 aligned_crc = crc_update_words(0xFFFFFFFFU, jpeg_payload.words, words);
+    *crc = ~crc_update_bytes(aligned_crc, jpeg_payload.bytes + 4U * words, count % 4U);
+    return *crc == jpeg_be32(metadata + 4);
+}
+#endif
+
+static void receive_image(u32 index, u32 label, u32 depth, bool jpeg)
 {
     /* Bytes per row on the wire: 640 (RGB565) or 960 (RGB888), no padding. */
     const u32 row_length = IMG_W * (depth == 24U ? 3U : 2U);
     u32 crc = 0xFFFFFFFFU;
     u32 got = 0;
-    u32 row;
+    u32 row = 0;
     bool ok = true;
     Str s;
 
     xil_printf("[img %lu] receiving (expected %s)...\r\n", (unsigned long)index,
                (label < 4U) ? class_names[label] : "?");
     read_mode(index);
+    if (jpeg) mode.buffered = true;
 
     /* Side panels first: once the window is set, only pixels may follow. */
     lcd_top(index, label);
@@ -724,7 +763,7 @@ static void receive_image(u32 index, u32 label, u32 depth)
     if (cnn_ok) MBWB_CNN_Write(CNN_COMMAND, 2U);
     /* Hardware CRC and downscaler (SW7/SW8 down) restart before the first
      * byte; the downscaler writes the CNN input itself (after the ABORT). */
-    const bool hw_down = mode.hw_down && cnn_ok;
+    const bool hw_down = !jpeg && mode.hw_down && cnn_ok;
     MBWB_ESPSPI_crcRestart();
     MBWB_ESPSPI_downscaleStart(hw_down, depth == 24U);
 
@@ -732,9 +771,14 @@ static void receive_image(u32 index, u32 label, u32 depth)
     stopwatch_init();
     const u32 xfers0 = MBWB_ESPSPI_getTransferCount();
     u32 t_start = stopwatch_now();
-    MBWB_ESPSPI_setUserStatus(STATUS_READY | STATUS_IMAGE | STATUS_RGB888 |
+    MBWB_ESPSPI_setUserStatus(STATUS_IDLE | STATUS_IMAGE |
                               (mode.quad ? STATUS_QUAD : 0U));
 
+#ifdef ENABLE_JPEG_UPLOAD
+    if (jpeg) {
+        ok = receive_jpeg_payload(&got, &crc);
+    } else
+#endif
     for (row = 0; row < IMG_H; row++) {
         /* SW2: whole 32-bit words from the FIFO, or bytes.  With the
          * hardware CRC (and, for RGB888, the hardware downscale) the raw
@@ -829,14 +873,14 @@ static void receive_image(u32 index, u32 label, u32 depth)
 
     u32 t_rx = stopwatch_now();
     const u32 xfers = (MBWB_ESPSPI_getTransferCount() - xfers0) & 0xFFFFU;
-    MBWB_ESPSPI_setUserStatus(STATUS_READY | STATUS_RGB888);
+    MBWB_ESPSPI_setUserStatus(STATUS_IDLE);
 
     if (!ok) {
         /* Partial rows were not CRC'd; report what arrived and drop any stragglers. */
         vTaskDelay(pdMS_TO_TICKS(100));
         MBWB_ESPSPI_flushRx();
     }
-    crc = mode.hw_crc ? MBWB_ESPSPI_getCrc() : ~crc;
+    if (!jpeg) crc = mode.hw_crc ? MBWB_ESPSPI_getCrc() : ~crc;
 
     /* The hardware downscaler must have written the whole CNN input (the
      * CNN would refuse START otherwise).  Then stop it until the next image. */
@@ -854,11 +898,33 @@ static void receive_image(u32 index, u32 label, u32 depth)
         MBWB_ESPSPI_clearErrors(errors);
     }
 
-    /* "IMAGE <i> <bytes> bytes crc32=<hex>" for the ESP32 */
+#ifdef ENABLE_JPEG_UPLOAD
+    if (jpeg && ok) {
+        ok = jpeg_frame_decode(jpeg_payload.bytes, got, frame);
+        if (ok) {
+            u32 decode_done = stopwatch_now();
+            for (row = 0; row < IMG_H; row++)
+                downscale_row(row, 16U, &frame[row * IMG_W], mode.down_fast);
+            if (cnn_ok) {
+                for (u32 y = 0; y < CNN_W; y++) cnn_load_row(y);
+            }
+            s_reset(&s); s_ms10(&s, to_ms10(t_rx, decode_done));
+            xil_printf("[img %lu] JPEG decode %s ms\r\n", (unsigned long)index, s.buf);
+            s_reset(&s); s_ms10(&s, to_ms10(t_start, stopwatch_now()));
+            xil_printf("[img %lu] SPI receive through CNN input ready %s ms\r\n", (unsigned long)index, s.buf);
+        }
+    }
+#endif
+
     s_reset(&s);
-    s_str(&s, "IMAGE "); s_uint(&s, index);
-    s_str(&s, " ");      s_uint(&s, got);
-    s_str(&s, " bytes crc32="); s_hex8(&s, crc);
+    if (jpeg && !ok) {
+        s_str(&s, "JPEG ERROR "); s_uint(&s, index);
+    } else {
+        /* IMAGE <index> <bytes> bytes crc32=<hex> */
+        s_str(&s, "IMAGE "); s_uint(&s, index);
+        s_str(&s, " ");     s_uint(&s, got);
+        s_str(&s, " bytes crc32="); s_hex8(&s, crc);
+    }
     s_str(&s, "\r\n");
     reply(s.buf);
 
@@ -1034,7 +1100,7 @@ static void image_task(void *unused)
     MBWB_ESPSPI_clearErrors(MBWB_ESPSPI_ERR_ALL);
     MBWB_ESPSPI_setAttentionAuto(true);         /* polled mode: no link interrupt */
     stopwatch_init();
-    MBWB_ESPSPI_setUserStatus(STATUS_READY | STATUS_RGB888);
+    MBWB_ESPSPI_setUserStatus(STATUS_IDLE);
     (void)MBWB_SSEG_initialize(MBWB_SSEG_BASEADDR);
     sseg_ready();
     reply("FPGA image app ready\r\n");
@@ -1052,9 +1118,15 @@ static void image_task(void *unused)
                     reply("IMAGE error unsupported depth\r\n");
                     continue;
                 }
-                receive_image((mailbox >> 16) & 0xFFU, (mailbox >> 8) & 0xFFU, depth);
+                receive_image((mailbox >> 16) & 0xFFU, (mailbox >> 8) & 0xFFU, depth, false);
                 continue;
             }
+#ifdef ENABLE_JPEG_UPLOAD
+            if (MBOX_CMD(mailbox) == MBOX_JPEG && (mailbox & 0xFFU) == 0U) {
+                receive_image((mailbox >> 16) & 0xFFU, (mailbox >> 8) & 0xFFU, 16U, true);
+                continue;
+            }
+#endif
             xil_printf("[mailbox] 0x%08x ignored\r\n", (unsigned)mailbox);
         }
 
