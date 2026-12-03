@@ -14,7 +14,7 @@ namespace {
 
 // Pixel data goes out in DMA chunks of kChunkRows full-width rows; two buffers
 // so the next chunk is converted while the previous one is being sent.
-constexpr int kChunkRows = 8;
+constexpr int kChunkRows = 4;          // 2 x 3.8 KB of internal DMA RAM
 constexpr size_t kChunkBytes = size_t(kLcdW) * kChunkRows * 3;
 
 spi_device_handle_t g_dev = nullptr;

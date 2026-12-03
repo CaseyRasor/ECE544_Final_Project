@@ -15,7 +15,7 @@ namespace {
 
 constexpr size_t kMaxImageBytes = kImgW * kImgH * 3;   // RGB888
 uint8_t* g_pixels = nullptr;                             // PSRAM
-uint8_t g_cnn_in[kCnnInputBytes];                        // 64x64 RGB, internal RAM
+uint8_t* g_cnn_in = nullptr;                             // 128x128 RGB (48 KB), PSRAM
 char g_chunk[4096];
 bool g_fs_ready = false;
 unsigned g_image_count = 0;
@@ -142,7 +142,7 @@ esp_err_t post_image(httpd_req_t* req) {
   const int animal = query_int(req, "animal", -1);
   if ((depth != 16 && depth != 24) || animal < 0 || animal > 3)
     return send_json_error(req, "400 Bad Request", "Expected depth=16 or 24 and animal=0..3.");
-  if (!g_pixels) return send_json_error(req, "503 Service Unavailable", "No image buffer (PSRAM).");
+  if (!g_pixels || !g_cnn_in) return send_json_error(req, "503 Service Unavailable", "No image buffer (PSRAM).");
 
   const size_t expected = size_t(kImgW) * kImgH * depth / 8;
   const unsigned index = g_image_count++;
@@ -177,7 +177,7 @@ esp_err_t post_image(httpd_req_t* req) {
 
   // Matched to the FPGA app: its "receive" starts with the whole image already
   // in the uploader ESP32's memory (the Wi-Fi upload is not counted) and ends
-  // with the 64x64 CNN input loaded.  Here the image is in memory once the
+  // with the 128x128 CNN input loaded.  Here the image is in memory once the
   // Wi-Fi upload ends, so the equivalent is downscale + input LUT.  The Wi-Fi
   // time is printed separately and not part of "classified in".
   const double wifi_ms = (t_rx - t_start) / 1000.0, down_ms = (t_down - t_rx) / 1000.0;
@@ -194,7 +194,7 @@ esp_err_t post_image(httpd_req_t* req) {
   ui_result(r.cls, animal, total_ms, rx_ms, cnn_ms, r.scores);
   const int64_t t_shown = esp_timer_get_time();
   const double image_ms = (t_image - t_done) / 1000.0, result_ms = (t_shown - t_image) / 1000.0;
-  printf("          scores %d %d %d %d, CNN %lu cycles at %d MHz (%s, weights in %s)\n",
+  printf("          scores %d %d %d %d, CNN %lu cycles at %d MHz (%s, %s)\n",
          r.scores[0], r.scores[1], r.scores[2], r.scores[3], (unsigned long)r.invoke_cycles,
          CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ, cnn_kernels(), cnn_model_location());
   printf("          result on screen at %.1f ms after the upload (classified + LCD image %.1f + "
@@ -227,10 +227,11 @@ void web_start() {
   if (!g_fs_ready) printf("LittleFS: web page not found (upload it with -t uploadfs)\n");
 
   g_pixels = static_cast<uint8_t*>(heap_caps_malloc(kMaxImageBytes, MALLOC_CAP_SPIRAM));
+  g_cnn_in = static_cast<uint8_t*>(heap_caps_malloc(kCnnInputBytes, MALLOC_CAP_SPIRAM));
 
   httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
   cfg.core_id = 1;                    // with the CNN; Wi-Fi/TCP stay on core 0
-  cfg.stack_size = 16384;             // Invoke() runs in this task
+  cfg.stack_size = 12288;             // Invoke() and the downscale run in this task
   cfg.task_priority = 5;
   cfg.uri_match_fn = httpd_uri_match_wildcard;
   cfg.lru_purge_enable = true;

@@ -2,9 +2,10 @@
 #pragma once
 #include <cstddef>
 
-// Verilog-MobileNet/models/mobilenet025-cifar4/integer/model.tflite
-// SHA-256 22620a406aaa14f9e0b21e45c1e60fcc2c8da9ddad1930b2399ab6166a2571d0
+// Verilog-MobileNet@9a02349:models/mobilenet025-animals128-seed7/integer/model.tflite
+// SHA-256 9a1128ab01852c3c3fc716d23b441667ce6c7a97d10d67fb384bd139c2caf490
 extern const unsigned char g_model[];
 extern const size_t g_model_len;
-#define MODEL_SHA256_PREFIX "22620a406aaa14f9"
-#define MODEL_MACS 3329536u
+#define MODEL_SHA256_PREFIX "9a1128ab01852c3c"
+#define MODEL_MACS 13315072u
+#define MODEL_COMMIT "9a02349"

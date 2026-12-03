@@ -1,7 +1,7 @@
 #ifndef CNN_TEST_IMAGES_H
 #define CNN_TEST_IMAGES_H
 #define CNN_TEST_IMAGE_COUNT 5U
-#define CNN_TEST_MODEL_CRC32 0x32c84c80U
+#define CNN_TEST_MODEL_CRC32 0x6b0491c0U
 static const signed char cnn_test_scores[CNN_TEST_IMAGE_COUNT][4] = {
 {-88,-41,41,83},
 {89,-1,-55,-103},

@@ -1,0 +1,4 @@
+## ESP-DL (Espressif's own inference library), only in env:esp32s3_espdl.
+dependencies:
+  idf: ">=5.3"
+  espressif/esp-dl: "*"

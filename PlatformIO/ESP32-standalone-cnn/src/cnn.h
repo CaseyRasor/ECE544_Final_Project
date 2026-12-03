@@ -1,12 +1,13 @@
-// The int8 MobileNetV1-0.25 (bird/cat/dog/horse) in TensorFlow Lite Micro:
-// the same model.tflite, input LUT and 5x5 box downscale as the FPGA system.
+// The int8 MobileNetV1-0.25 (bird/cat/dog/horse, 128x128 input) in TensorFlow
+// Lite Micro: the same model.tflite, input LUT and 320x320 -> 128x128 area
+// filter as the FPGA system (Verilog-MobileNet, mobilenet025-animals128-seed7).
 #pragma once
 #include <cstddef>
 #include <cstdint>
 
 constexpr int kImgW = 320, kImgH = 320;       // uploaded image
-constexpr int kCnnW = 64;                     // CNN input: 64 x 64 x RGB
-constexpr size_t kCnnInputBytes = kCnnW * kCnnW * 3;
+constexpr int kCnnW = 128;                    // CNN input: 128 x 128 x RGB
+constexpr size_t kCnnInputBytes = size_t(kCnnW) * kCnnW * 3;
 
 struct CnnResult {
   int8_t scores[4];       // int8 logits, as the FPGA's CNN_LOGITS
@@ -16,18 +17,22 @@ struct CnnResult {
   uint32_t invoke_cycles; // CPU cycles of Invoke
 };
 
-// Run the boot self-test (5 reference images, model in flash and in PSRAM),
-// print the results and keep the faster placement. False if it cannot run.
+// Run the boot self-test (5 reference images; weights in flash or PSRAM,
+// tensor arena in internal RAM or PSRAM), print the results and keep the
+// fastest placement.  False if it cannot run.
 bool cnn_init();
 
-// 320x320 RGB565 (high byte first) or RGB888 -> 64x64 raw RGB, averaging each
-// 5x5 block exactly as test_mbwb_esp_image_freertos.c does on the FPGA side.
-void cnn_downscale(const uint8_t* pixels, int depth, uint8_t out[kCnnInputBytes]);
+// 320x320 RGB565 (high byte first) or RGB888 -> 128x128 raw RGB with the
+// FPGA's area filter (hdl/esp32_spi/esp_downscale.sv, bit-exact): every 5
+// source pixels make 2 output pixels with weights (2,2,1) and (1,2,2) on each
+// axis, then (sum + 12) / 25.  RGB565 channels expand as (v<<3)|(v>>2) and
+// (v<<2)|(v>>4).
+void cnn_downscale(const uint8_t* pixels, int depth, uint8_t* out);
 
-// Classify one 64x64 raw RGB image.
-bool cnn_classify(const uint8_t raw[kCnnInputBytes], CnnResult& result);
+// Classify one 128x128 raw RGB image (thread-safe: one inference at a time).
+bool cnn_classify(const uint8_t* raw, CnnResult& result);
 
 const char* cnn_class_name(int cls);
 const char* cnn_kernels();          // "ESP-NN S3 vector" or "plain C"
-const char* cnn_model_location();   // where the weights are read from
-const char* cnn_selftest_summary(); // "self-test 5/5 match, CNN 28.1 ms"
+const char* cnn_model_location();   // "weights flash, arena internal", ...
+const char* cnn_selftest_summary(); // "5/5 classes, scores +-1, CNN 61.2 ms"
