@@ -2,12 +2,13 @@
  * @file	esp_spi_slave.sv
  * @brief	SPI mode-0 slave byte engine (ESP32 is the bus master)
  *
- * @date	20-Nov-2026
- * @version	1.1
+ * @date	02-Dec-2026
+ * @version	2.0
  *
  * @detail
- * Oversamples the master's SCLK / CS# / MOSI with the system clock (no logic
- * runs on SCLK), so the whole peripheral stays in one clock domain.
+ * Oversamples the master's SCLK / CS# / MOSI with the system clock, so all
+ * of the protocol logic stays in one clock domain.  The only exception is the
+ * MISO output flip-flop (v1.2), which is clocked by the SCLK pin itself.
  *
  * Mode 0, MSB first: SCLK idles low, data is sampled on the rising edge and
  * changed on the falling edge.
@@ -29,17 +30,29 @@
  * Timing (i_clk = 100 MHz, T = SCLK period):
  *   - SCLK high and low times must each be >= 2 i_clk periods (20 ns), so
  *     SCLK <= 25 MHz.
- *   - MISO changes 20-30 ns after each falling edge (2-FF synchronizer plus
- *     one register).  Each bit is therefore valid at the master from
- *     T/2 + 30 ns before the rising edge it is sampled on until T/2 + 20 ns
- *     after it.  At 10 MHz the master may sample anywhere from 20 ns before
- *     to 70 ns after its rising edge; at 20 MHz from 5 ns to 45 ns after.
+ *   - MISO is launched by a flip-flop clocked on the falling SCLK edge, so it
+ *     changes only the pad/routing delay (a few ns) after that edge.  Each
+ *     bit is valid at the master for nearly a whole SCLK period around the
+ *     rising edge it is sampled on, at any SCLK rate up to 25 MHz.  The
+ *     system-clock logic prepares that flip-flop's input (miso_next) one bit
+ *     ahead: it is updated 20-30 ns after a falling edge and must be stable
+ *     before the next one, which needs T > 30 ns plus routing (fine at 25 MHz).
  *
- *     Version 1.0 changed MISO right after the rising edge instead, which
- *     needs the master to sample exactly on its rising edge.  The ESP32-S3
- *     samples later than that, so every bit read was shifted by one
- *     (A5 12 10 .. read as 4A 24 20 ..).
+ *     Version 1.1 changed MISO from the system clock 20-30 ns after each
+ *     falling edge.  That left the ESP32-S3 (which samples close to its
+ *     rising edge) no margin at 20 MHz: every header read failed.  Version
+ *     1.0 changed MISO right after the rising edge, which was too early.
  *   - CS# must be high for >= 3 i_clk periods between transactions.
+ *
+ * Quad receive (v2.0): if the first bit of a transaction (bit 7 of byte 0,
+ * the command byte) is 1, the transaction is a quad write.  Byte 0 still
+ * arrives on MOSI alone; after it, every rising edge carries four bits,
+ * {IO3, IO2, IO1, IO0} = {i_io3, i_io2, MISO pin, MOSI}, high nibble first,
+ * so a byte takes two clocks.  This is the ESP32's QIO half-duplex data
+ * phase.  o_miso_oe goes low (MISO released) as soon as that first bit is
+ * seen, well before the master starts driving IO1 after byte 0, and stays low
+ * until CS# rises.  IO1..IO3 use the same synchronizers as MOSI.  Quad needs
+ * the same SCLK high/low times as single-line mode (SCLK <= 25 MHz).
  */
  // SPDX-License-Identifier: MIT
 
@@ -52,8 +65,12 @@ module esp_spi_slave (
     // SPI pins (asynchronous to i_clk)
     input  logic       i_sclk,
     input  logic       i_cs_n,
-    input  logic       i_mosi,
+    input  logic       i_mosi,		// IO0
+    input  logic       i_io1,		// MISO pin read back (quad data)
+    input  logic       i_io2,
+    input  logic       i_io3,
     output logic       o_miso,
+    output logic       o_miso_oe,	// 0: MISO released (quad transaction)
 
     // byte interface
     input  logic [7:0] i_tx_byte,	// next byte to send (sampled on o_tx_load)
@@ -64,7 +81,8 @@ module esp_spi_slave (
     output logic       o_tx_load,	// i_tx_byte taken into the shifter
     output logic       o_tx_commit,	// master clocked the first bit of the loaded byte
     output logic       o_rx_valid,	// o_rx_byte holds a received byte
-    output logic [7:0] o_rx_byte
+    output logic [7:0] o_rx_byte,
+    output logic       o_quad		// this transaction is a quad write
 );
 
     //--------------------------------------------------------------------------
@@ -74,8 +92,10 @@ module esp_spi_slave (
     (* ASYNC_REG = "TRUE" *) logic [1:0] sclk_sync;
     (* ASYNC_REG = "TRUE" *) logic [1:0] cs_sync;
     (* ASYNC_REG = "TRUE" *) logic [1:0] mosi_sync;
+    (* ASYNC_REG = "TRUE" *) logic [1:0] io1_sync, io2_sync, io3_sync;
 
     logic sclk_s, cs_n_s, mosi_s;
+    logic [3:0] nib_s;
     logic sclk_d, cs_n_d;
 
     always_ff @(posedge i_clk) begin
@@ -83,6 +103,9 @@ module esp_spi_slave (
             sclk_sync <= 2'b00;
             cs_sync   <= 2'b11;
             mosi_sync <= 2'b00;
+            io1_sync  <= 2'b00;
+            io2_sync  <= 2'b00;
+            io3_sync  <= 2'b00;
             sclk_d    <= 1'b0;
             cs_n_d    <= 1'b1;
         end
@@ -90,6 +113,9 @@ module esp_spi_slave (
             sclk_sync <= {sclk_sync[0], i_sclk};
             cs_sync   <= {cs_sync[0],   i_cs_n};
             mosi_sync <= {mosi_sync[0], i_mosi};
+            io1_sync  <= {io1_sync[0],  i_io1};
+            io2_sync  <= {io2_sync[0],  i_io2};
+            io3_sync  <= {io3_sync[0],  i_io3};
             sclk_d    <= sclk_s;
             cs_n_d    <= cs_n_s;
         end
@@ -98,6 +124,7 @@ module esp_spi_slave (
     assign sclk_s = sclk_sync[1];
     assign cs_n_s = cs_sync[1];
     assign mosi_s = mosi_sync[1];
+    assign nib_s  = {io3_sync[1], io2_sync[1], io1_sync[1], mosi_sync[1]};
 
     //--------------------------------------------------------------------------
     // Edge strobes
@@ -109,6 +136,9 @@ module esp_spi_slave (
     logic [7:0] tx_sh;
     logic       need_load;		// byte finished: load the next one on the falling edge
     logic       first_bit;		// next rising edge is bit 7 of a loaded byte
+    logic       cmd_byte;		// receiving byte 0 (the command byte)
+    logic       quad;			// quad write: MISO released
+    logic       quad_data;		// quad write past byte 0: 4 bits per edge
 
     assign o_cs_active = !cs_n_s;
     assign o_start     = !cs_n_s &&  cs_n_d;
@@ -120,12 +150,55 @@ module esp_spi_slave (
     // A rising edge in the same cycle as the start strobe counts as bit 7.
     assign bit_base    = o_start ? 3'd0 : bit_cnt;
 
-    assign o_rx_valid  = rise && (bit_base == 3'd7);
-    assign o_rx_byte   = {rx_sh, mosi_s};
+    assign quad_data   = quad && !cmd_byte;
+    assign o_quad      = quad;
+    assign o_miso_oe   = !quad;
+    assign o_rx_valid  = rise && (quad_data ? (bit_base == 3'd4) : (bit_base == 3'd7));
+    assign o_rx_byte   = quad_data ? {rx_sh[3:0], nib_s} : {rx_sh, mosi_s};
     assign o_tx_load   = o_start || (fall && need_load);
     assign o_tx_commit = rise && (o_start || first_bit);
 
-    assign o_miso      = tx_sh[7];
+    //--------------------------------------------------------------------------
+    // MISO.  miso_next is what the NEXT falling edge must put on MISO; it is
+    // worked out (system clock) right after each detected falling edge, from
+    // the state that edge left behind:
+    //   - that edge loaded a byte (need_load): the next edge shifts to its bit 6
+    //   - it followed the byte's 7th rising edge: the next edge loads the next
+    //     byte, so show bit 7 of i_tx_byte (tx_idx already points at it, and
+    //     the byte the owner offers does not change until it is loaded)
+    //   - otherwise the next edge shifts once more: tx_sh[5]
+    // miso_q copies it on the real falling edge.  Until the first falling edge
+    // of a transaction, MISO comes from tx_sh[7] (bit 7 of the preloaded byte,
+    // stable since CS# was high).
+    //--------------------------------------------------------------------------
+    logic miso_next;
+    logic miso_q, miso_run;
+
+    always_ff @(posedge i_clk) begin
+        if (i_rst || cs_n_s)
+            miso_next <= i_tx_byte[6];
+        else if (fall) begin
+            if (need_load)
+                miso_next <= i_tx_byte[6];
+            else if (bit_cnt == 3'd7)
+                miso_next <= i_tx_byte[7];
+            else
+                miso_next <= tx_sh[5];
+        end
+    end
+
+    always_ff @(negedge i_sclk or posedge i_cs_n) begin
+        if (i_cs_n) begin
+            miso_q   <= 1'b0;
+            miso_run <= 1'b0;
+        end
+        else begin
+            miso_q   <= miso_next;
+            miso_run <= 1'b1;
+        end
+    end
+
+    assign o_miso = miso_run ? miso_q : tx_sh[7];
 
     //--------------------------------------------------------------------------
     // Shifters
@@ -137,6 +210,8 @@ module esp_spi_slave (
             tx_sh     <= '0;
             need_load <= 1'b0;
             first_bit <= 1'b1;
+            cmd_byte  <= 1'b1;
+            quad      <= 1'b0;
         end
         else if (cs_n_s) begin
             // idle: keep the first byte of the next transaction on MISO
@@ -144,6 +219,8 @@ module esp_spi_slave (
             tx_sh     <= i_tx_byte;
             need_load <= 1'b0;
             first_bit <= 1'b1;
+            cmd_byte  <= 1'b1;
+            quad      <= 1'b0;
         end
         else begin
             if (o_start) begin
@@ -152,13 +229,25 @@ module esp_spi_slave (
                 first_bit <= 1'b1;
             end
 
-            // sample MOSI on the rising edge
+            // sample MOSI (or all four lines) on the rising edge
             if (rise) begin
-                rx_sh     <= {rx_sh[5:0], mosi_s};
-                bit_cnt   <= bit_base + 3'd1;	// wraps 7 -> 0
                 first_bit <= 1'b0;
-                if (bit_base == 3'd7)
-                    need_load <= 1'b1;
+                if (quad_data) begin
+                    // no TX in a quad write: need_load is never set
+                    rx_sh   <= {3'b000, nib_s};
+                    bit_cnt <= bit_base + 3'd4;	// 0, 4, 0, ...
+                end
+                else begin
+                    rx_sh   <= {rx_sh[5:0], mosi_s};
+                    bit_cnt <= bit_base + 3'd1;	// wraps 7 -> 0
+                    if (bit_base == 3'd7) begin
+                        need_load <= 1'b1;
+                        cmd_byte  <= 1'b0;
+                    end
+                    // first bit of the transaction = command bit 7 (QUAD)
+                    if (cmd_byte && (bit_base == 3'd0) && mosi_s)
+                        quad <= 1'b1;
+                end
             end
 
             // change MISO on the falling edge

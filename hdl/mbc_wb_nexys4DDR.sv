@@ -15,8 +15,8 @@
  *
  * Program memory is the board's 128 MB DDR2 (MIG in the block design, 0x8800_0000, cached by
  * the MicroBlaze I/D caches); the 32 KB local BRAM holds only the reset/interrupt vectors.
- * clk_wiz_0 makes the 100 MHz system clock, the MIG's 200 MHz system/reference clock and
- * the 50 MHz AXI Quad SPI ext_spi_clk.
+ * clk_wiz_0 makes the 100 MHz system clock, the MIG's 200 MHz system/reference clock,
+ * the 50 MHz AXI Quad SPI ext_spi_clk and the 150 MHz CNN clock (clk_out4, wb_cnn_cdc).
  * The DDR2 pin locations and I/O standards come from the MIG's own constraints, so the
  * ddr2_* ports are not in the board XDC.
  *
@@ -73,8 +73,10 @@ module mbc_wb_nexys4DDR (
     // ESP32 SPI link (Pmod header JB, the ESP32 is the SPI master)
     input  wire		ESP_SCLK,	// ESP32 SCLK -> FPGA
     input  wire		ESP_CS_N,	// ESP32 CS#  -> FPGA
-    input  wire		ESP_MOSI,	// ESP32 MOSI -> FPGA
-    output wire		ESP_MISO,	// FPGA -> ESP32 MISO
+    input  wire		ESP_MOSI,	// ESP32 MOSI -> FPGA (quad IO0)
+    inout  wire		ESP_MISO,	// FPGA -> ESP32 MISO (quad IO1: ESP32 -> FPGA)
+    input  wire		ESP_IO2,	// ESP32 -> FPGA quad IO2 (ESP32 WP)
+    input  wire		ESP_IO3,	// ESP32 -> FPGA quad IO3 (ESP32 HD)
     output wire		ESP_ATTN,	// FPGA -> ESP32 attention request
 
     // UART
@@ -108,7 +110,8 @@ module mbc_wb_nexys4DDR (
     wire sysclk;		// 100MHz in this configuration
     wire ddr2_clk;		// 200MHz MIG system + reference clock
     wire spi_clk;		// 50MHz AXI Quad SPI ext_spi_clk (flash SCK = 25MHz)
-    wire locked;		// PLL locked from clock generator (covers all three clocks)
+    wire cnn_clk;		// 150MHz CNN accelerator clock (wb_cnn_cdc)
+    wire locked;		// PLL locked from clock generator (covers all four clocks)
     wire m_wb_reset;	// Wishbone bus reset from AXI/Wishbone bus bridge 
 
     wire sysreset_n = CPU_RESETN & locked;
@@ -122,6 +125,7 @@ module mbc_wb_nexys4DDR (
     .clk_out1(sysclk),		// 100MHz for CPU, AXI, and WB
     .clk_out2(ddr2_clk),	// 200MHz for the MIG (DDR2)
     .clk_out3(spi_clk),		// 50MHz for the AXI Quad SPI (QSPI flash)
+    .clk_out4(cnn_clk),		// 150MHz for the CNN accelerator
     .resetn(CPU_RESETN),
     .locked(locked),
     .clk_in1(CLK100MHZ)
@@ -161,6 +165,7 @@ module mbc_wb_nexys4DDR (
     wire [6:0] seg_raw;   // g..a
     wire       dp_raw;    // decimal point
     wire [7:0] an_raw;    // 8 anodes for 8 digits
+    wire       esp_miso_out, esp_miso_oe;	// ESP_MISO tri-state (quad SPI)
     
     // 7‑segment raw signals from wb_subsystem
     // an_raw[7:4] → D0_AN (upper display) or upper digits for Nexys4 DDR
@@ -275,6 +280,7 @@ module mbc_wb_nexys4DDR (
     	// clock and reset for the wishbone bus peripherals
     	.i_clk(sysclk),
     	.i_reset(wb_reset),	
+    	.i_cnn_clk(cnn_clk),
 
     	// Wishbone master interface (from axil2wbsp)
     	.i_wb_cyc(m_wb_cyc),
@@ -317,12 +323,20 @@ module mbc_wb_nexys4DDR (
 	.ESP_SCLK(ESP_SCLK),
 	.ESP_CS_N(ESP_CS_N),
 	.ESP_MOSI(ESP_MOSI),
-	.ESP_MISO(ESP_MISO),
+	.ESP_MISO(esp_miso_out),
+	.ESP_MISO_OE(esp_miso_oe),
+	.ESP_IO1(ESP_MISO),
+	.ESP_IO2(ESP_IO2),
+	.ESP_IO3(ESP_IO3),
 	.ESP_ATTN(ESP_ATTN),
 
     	// debug outputs
     	.wb_debug()		// normally unconnected
    );      
+
+    // ESP32 MISO is bidirectional: the FPGA drives it, except during a quad
+    // write, when it is the ESP32's IO1 data line (wb_esp_spi v2.0).
+    assign ESP_MISO = esp_miso_oe ? esp_miso_out : 1'bz;
 
 endmodule: mbc_wb_nexys4DDR
 

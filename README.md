@@ -11,22 +11,36 @@ A MicroBlaze system on a **Nexys A7-100T** with custom Wishbone peripherals:
 **End goal:** the ESP32 receives animal images over Wi-Fi and sends them to the FPGA. A CNN on the FPGA classifies each image, and the result goes back to the ESP32 and is shown on the LCD.
 
 **Current state (`ddr2_integration` branch):**
-- **Wi-Fi image upload works on hardware.** A web page served by the ESP32 (`PlatformIO/ESP32-image-uploader`) lets you pick a photo on a phone or laptop, crop it and send it as 320×320 RGB565 (16-bit) or RGB888 (24-bit). The FPGA streams each image row by row onto the LCD (no frame buffer), downscales it on the fly to 64×64 for the CNN, classifies it, and shows "Classified as X in Y ms" with PASS/FAIL. The time is measured from "ready for the image" to the CNN's done interrupt.
+- **Wi-Fi image upload works on hardware.** A web page served by the ESP32 (`PlatformIO/ESP32-image-uploader`) lets you pick a photo on a phone or laptop, crop it and send it as 320×320 RGB565 (16-bit) or RGB888 (24-bit). The ESP32 forwards it over **quad SPI at 20 MHz**. As the bytes arrive, the FPGA's SPI peripheral checks the CRC-32 and downscales the image to 64×64 straight into the CNN, in hardware. The MicroBlaze copies the pixels into a DDR2 frame buffer, starts the CNN, and draws the image while the CNN runs. The LCD (portrait) shows "Classified as X in Y ms" with PASS/FAIL; the seven-segment display shows `rEAd4` when ready, then the CNN and receive times. The time is measured from "ready for the image" to the CNN's done interrupt.
 - The serial-console bridge firmware (`PlatformIO/ESP32_bridge`) still works for hardware tests with embedded test images (`/img all`).
 - **Program memory is the board's 128 MB DDR2** (MIG, `0x8800_0000`) with 8 KB I/D caches. The 32 KB local BRAM holds only the vectors, or the flash bootloader.
-- **CNN: 1,423,506 cycles (14.2 ms at 100 MHz) per image** with the pipelined, 4-lane core (submodule local branch `cnn-speedup`); the original core took 179.4 ms. Receiving a 16-bit image takes about 290 ms.
-- LCD, SPI link (10 MHz SCLK), text echo and bulk/CRC tests all work on hardware.
+- **CNN: 420,695 cycles, 2.8 ms at 150 MHz (measured on the board, 2026-12-02).** The core now has 8 lanes, no idle cycles between output groups, and its own 150 MHz clock behind `wb_cnn_cdc` (submodule local branch `cnn-speedup`). On the board, the previous 4-lane core took 1,423,506 cycles (14.2 ms at 100 MHz); the original core took 179.4 ms.
+- **Receiving a 16-bit image takes 24.6 ms** (quad SPI, hardware CRC and downscale), so classification takes **28.1 ms** in total (38.9 ms with the 4-lane core). The timeline is in *Measured timing* below.
+- LCD, SPI link, text echo and bulk/CRC tests all work on hardware.
 - **Standalone boot from the QSPI flash** works when the FPGA is reconfigured with PROG: the bootloader loads the app from flash and it runs with no PC. A cold power-on currently leaves a blank screen until PROG is pressed (under investigation, see *Open items*). See [docs/flash-boot.md](docs/flash-boot.md).
 
 ```
- phone / laptop ──Wi-Fi (HTTP)──► ESP32 ──SPI2 (Pmod JB)──► wb_esp_spi ┐
- (or PC serial monitor ──USB──►  ESP32_bridge)                         │ Wishbone
- MicroBlaze ──AXI-Lite──► axlite2wbsp bridge ──► wb_mux ───────────────┼─► wb_boardio / wb_sevenseg
-     │                                                                 ├─► wb_lcd ──SPI (Pmod JA)──► ST7796S LCD
-     │                                                                 └─► wb_cnn (MobileNet, IRQ → INTC 6)
-     ├──AXI──► MIG ──► DDR2 (program memory)
+ phone / laptop ──Wi-Fi (HTTP)──► ESP32 ──quad SPI (Pmod JB)──► wb_esp_spi ┐  (CRC-32 + 320→64 downscale
+ (or PC serial monitor ──USB──►  ESP32_bridge)                             │   in hardware; 64×64 input
+ MicroBlaze ──AXI-Lite──► axlite2wbsp bridge ──► wb_mux ───────────────────┤   streamed into wb_cnn)
+     │                                                Wishbone            ├─► wb_boardio / wb_sevenseg
+     │                                                                     ├─► wb_lcd ──SPI (Pmod JA)──► ST7796S LCD
+     │                                                                     └─► wb_cnn (MobileNet, IRQ → INTC 6)
+     ├──AXI──► MIG ──► DDR2 (program memory, image frame buffer)
      └──AXI──► AXI Quad SPI ──► QSPI flash (bitstream + app for standalone boot)
 ```
+
+### Measured timing (one 320×320 RGB565 image, all demo switches down)
+
+| Stage | Time | Notes |
+|---|---|---|
+| Receive (ESP32 → FPGA) | **24.6 ms** | Quad SPI at 20 MHz, ~67 Mbit/s. The limit is now the MicroBlaze copying pixels out of the FIFO (~23 ms). Single-line: 84.9 ms. Before quad and the hardware CRC/downscale: 96.9 ms |
+| CNN | **2.8 ms** | 420,695 cycles at 150 MHz (8-lane core). The 4-lane core took 14.3 ms |
+| Classified in | **28.1 ms** | receive 25.2 + start 0.1 + CNN 2.8 ms |
+| Image on the LCD | 67 ms | Drawn from the frame buffer while the CNN runs (25 MHz LCD SPI) |
+| Result on screen | ~180 ms | After the image is drawn, the console report and the result text (~60 ms) |
+
+The Wi-Fi upload from the browser to the ESP32 comes before this and is not timed. The same CNN in software on an ESP32-S3 takes 14.9 ms (see `PlatformIO/ESP32-standalone-cnn`), against 2.8 ms here.
 
 ## Repository layout
 
@@ -35,9 +49,9 @@ A MicroBlaze system on a **Nexys A7-100T** with custom Wishbone peripherals:
 | `hdl/` | RTL. Top level is `mbc_wb_nexys4DDR.sv`. |
 | `hdl/wishbone/` | `wb_subsystem` (instantiates every peripheral), `wb_mux` (8-region address decoder; holds each request until ACK and drives the bridge STALL), `wb_err` |
 | `hdl/lcd/` | `wb_lcd` registers, `lcd_spi_engine` (custom SPI, not Xilinx IP), `lcd_fifo` (BRAM FIFO, also used by both ESP32 peripherals) |
-| `hdl/esp32_spi/` | **In the build.** `wb_esp_spi` (SPI slave, 4 KB RX / 1 KB TX FIFOs, 8-byte header protocol, mailbox, ATTN line, IRQ) and `esp_spi_slave` (mode-0 byte engine). The protocol is documented at the top of `wb_esp_spi.sv`. |
+| `hdl/esp32_spi/` | **In the build.** `wb_esp_spi` v2.1 (SPI slave, 4 KB RX / 1 KB TX FIFOs, 8-byte header protocol, mailbox, ATTN line, IRQ; quad writes, hardware CRC-32, ready-made RGB565 pixel-pair reads for RGB565 and RGB888 input), `esp_spi_slave` (mode-0 byte engine, single-line and quad receive) and `esp_downscale` (320×320 → 64×64 box average written straight into the CNN input, no BRAM). The protocol is documented at the top of `wb_esp_spi.sv`. |
 | `hdl/esp32_uart/` | **Not in the build** (kept for reuse). `wb_esp` (UART with 4 KB RX / 1 KB TX FIFOs, RTS/CTS, IRQ), `esp_uart_rx`, `esp_uart_tx` |
-| `Verilog-MobileNet/` | **Git submodule** (teammate's CNN). `rtl/` (`wb_cnn`, `cnn_core`, `cnn_ram`, `cnn_weights`, `generated/` weight ROM), plus `docs/`, training code and the model bundle |
+| `Verilog-MobileNet/` | **Git submodule** (teammate's CNN). `rtl/` (`wb_cnn`, `cnn_core`, `cnn_ram`, `cnn_weights`, `generated/` weight ROM, qparams and bias tables), plus `docs/` (`rtl-implementation.md` describes the 8-lane engine), training code and the model bundle |
 | `hdl/boardio/`, `hdl/sevenseg/`, `hdl/cdc/` | Board switches, buttons, LEDs; seven-segment display; reset synchronizer |
 | `hdl/vga/` | Legacy VGA peripheral the LCD replaced. **Not in the Vivado project.** |
 | `constraints/` | `mbc_wb_nexys4DDR_lcd.xdc`, the only constraints file (pinout below) |
@@ -49,8 +63,9 @@ A MicroBlaze system on a **Nexys A7-100T** with custom Wishbone peripherals:
 | `scripts/` | `make_cnn_test_images.py` (regenerates `cnn_test_images.h`, no TensorFlow needed); `make_esp_images.py` (photos → 320×320 RGB565 for the ESP32); `make_flash_app_image.py` and `make_flash_mcs.tcl` (QSPI flash image for standalone boot, see [docs/flash-boot.md](docs/flash-boot.md)) |
 | `animal pics/` | Source photos for the ESP32 test images (file name starts with the class, e.g. `cat 2.jpg`) |
 | `sw/tools/make_lcd_font.py` | Generates `MBWB_LCD_font.c` |
-| `sim/` | xsim testbenches. `run_sim.bat` runs the full Wishbone system (including the CNN); `esp32_spi/run_sim_esp_spi.bat` runs `wb_esp_spi` with an ESP32 SPI-master model; `esp32_uart/run_sim_esp.bat` runs `wb_esp`. |
+| `sim/` | xsim testbenches. `run_sim.bat` runs the full Wishbone system (including the CNN); `cnn_cdc/run_sim_cnn_cdc.bat` runs the CNN through its clock crossing; `esp32_spi/run_sim_esp_spi.bat` runs `wb_esp_spi` with an ESP32 SPI-master model; `esp32_uart/run_sim_esp.bat` runs `wb_esp`. |
 | `PlatformIO/ESP32-image-uploader/` | **Wi-Fi uploader** (teammate's project, Arduino + Svelte web app; copied into this repository from https://github.com/jvandag/ESP32-image-uploader, with the `esp32s3_n16r8` environment added). The ESP32 hosts a web page; a photo chosen in the browser is cropped, converted to 320×320 RGB565 or RGB888 and forwarded to the FPGA over the same SPI link. Has a Feather ESP32 V2 environment (default) and an `esp32s3_n16r8` environment for this project's board. See *ESP32 Wi-Fi uploader* below and its own `README.md`. |
+| `PlatformIO/ESP32-standalone-cnn/` | **Software comparison**: the same int8 CNN (`model.tflite`) on an ESP32-S3 alone, with TensorFlow Lite Micro and ESP-NN (plain ESP-IDF). Serves the uploader's web page, classifies each upload and prints receive / downscale / CNN times. Boot self-test checks the 5 reference images against the TFLite/FPGA scores. See its `README.md`. |
 | `PlatformIO/ESP32_bridge/` | ESP32-S3 firmware (ESP-IDF): bridges the USB serial console (UART0) to the FPGA over SPI2 and sends the embedded test images. `src/fpga_link.{h,c}` is the SPI-master link driver; `images/` holds the generated `images.bin`, `esp_images.h` and PNG previews; `legacy_uart/main_uart.c` is the old UART firmware (not built). |
 | `docs/` | Project proposal, session logs, and [`flash-boot.md`](docs/flash-boot.md) (standalone boot from the QSPI flash) |
 | `flash/` | Generated by `scripts/make_flash_mcs.tcl`: bitstream with the bootloader, app image, `.mcs` files. Not source. |
@@ -97,7 +112,7 @@ To add a peripheral:
 Register maps for every peripheral are in `sw/mbc_wb_drivers/include/MBWB_HW.h`, except the CNN's, which are in `MBWB_CNN.h`.
 
 ### Wiring
-Both connections use 2x5 connectors over Pmod pins 2–4 / 8–10 plus VCC/GND; pins 1/7 are unused.
+The LCD uses a 2x5 connector over Pmod JA pins 2–4 / 8–10 plus VCC/GND. The ESP32 link uses JB pins 2–4 / 8–10 (quad SPI) plus GND.
 
 | LCD pin | Pmod JA | | ESP32-S3 | Pmod JB | FPGA signal |
 |---|---|---|---|---|---|
@@ -105,11 +120,15 @@ Both connections use 2x5 connectors over Pmod pins 2–4 / 8–10 plus VCC/GND; 
 | RST | JA10 | | GPIO11 (FSPID, MOSI) | JB10 | `ESP_MOSI` |
 | RS (D/C) | JA3 | | GPIO12 (FSPICLK) | JB3 | `ESP_SCLK` |
 | SDI (MOSI) | JA9 | | GPIO13 (FSPIQ, MISO) | JB9 | `ESP_MISO` |
-| SCK | JA2 | | GPIO9 (input) | JB2 | `ESP_ATTN` |
+| SCK | JA2 | | GPIO9 (FSPIHD) | JB2 | `ESP_IO3` (quad) |
+| | | | GPIO14 (FSPIWP) | JB8 | `ESP_IO2` (quad) |
+| | | | (optional input) | JB1 | `ESP_ATTN` |
 | LED | JA8 | | GND | JB5 / JB11 | GND |
 | VCC / GND | JA VCC / GND | | | | |
 
-The LCD's MISO pin is not connected. GPIO10–13 are the ESP32-S3's SPI2 IO_MUX pins (fastest path); GPIO9–13 sit next to each other on the DevKitC header. SPI mode 0, MSB first; start at 10 MHz (20 MHz max).
+The LCD's MISO pin is not connected. GPIO9–14 are the ESP32-S3's SPI2 IO_MUX pins (fastest path): if any SPI pin is elsewhere, ESP-IDF routes the whole port through the GPIO matrix, whose input delay eats into the 20 MHz MISO timing. SPI mode 0, MSB first, 20 MHz (receiver handles up to 25 MHz; the bridge still uses 10 MHz).
+
+**Quad writes (wb_esp_spi v2.0):** image data can go out on four lines (MOSI, MISO, IO2, IO3) at 2 clocks per byte, 4× the single-line rate (10 MB/s at 20 MHz). Command byte `0x81` on MOSI, then the payload, no header; the FPGA releases MISO for the transaction. Status polls, replies and the mailbox stay single-line, full duplex. The FPGA offers quad with user-status bit `0x0010` (SW6 down). ATTN moved from JB2 to JB1 for this; the uploader does not use it.
 
 The UART link used the same JB pins: JB3 `ESP_RTS_N` ↔ GPIO4, JB9 `ESP_CTS_N` ↔ GPIO5, JB4 `ESP_TXD` ↔ GPIO6, JB10 `ESP_RXD` ↔ GPIO7.
 
@@ -126,10 +145,19 @@ Clone with the submodule: `git clone --recursive ...`, or run `git submodule upd
 
 1. Open `final_project.xpr`.
 2. Select `mbc_wb_embsys.bd` and run *Generate Output Products*.
-3. Run *Generate Bitstream*. Implementation takes a while because of the CNN; the last build (DDR2 + AXI Quad SPI) met timing with WNS +0.064 ns.
+   The CNN runs on `clk_wiz_0`'s fourth output (`clk_out4`, 150 MHz). That output and `hdl/wishbone/wb_cnn_cdc.sv` must be in the project; see *CNN clock* below.
+3. Run *Generate Bitstream*. Implementation takes a while because of the CNN. The last build (`wb_esp_spi` v2.0 with quad SPI and the hardware downscaler) met timing with WNS +0.225 ns. It uses 81.5 of 135 BRAM tiles, 10 of 240 DSPs and 47% of the LUTs.
 4. Run *File → Export → Export Hardware* (include the bitstream). This overwrites `mbc_wb_nexys4DDR.xsa`.
 
 You can skip this step if you're only writing software: the committed `.xsa` is up to date.
+
+#### CNN clock (150 MHz)
+`clk_wiz_0` is instantiated in `hdl/mbc_wb_nexys4DDR.sv`, not in the block design, so no block-design change is needed:
+1. In *Sources → IP Sources*, double-click `clk_wiz_0`. On *Output Clocks*, enable `clk_out4` at **150.000 MHz** and leave `clk_out1`–`clk_out3` at 100, 200 and 50 MHz. The wizard may choose a different VCO frequency; the outputs stay exact.
+2. Click *OK* and regenerate the IP's output products.
+3. Add `hdl/wishbone/wb_cnn_cdc.sv` to the design sources (it runs `wb_cnn` on that clock and does all the clock crossings).
+
+The XDC limits the paths between the 100 MHz bus clock (`CLKOUT0`) and the CNN clock (`CLKOUT3`) with `set_max_delay -datapath_only`. If the wizard maps `clk_out4` to a different MMCM output, change those two lines.
 
 ### 2. MicroBlaze software (Vitis)
 Platforms and applications aren't in the repo; create them from the sources:
@@ -149,8 +177,8 @@ Platforms and applications aren't in the repo; create them from the sources:
 
 | App | OS | What it does |
 |---|---|---|
-| `test_mbwb_esp_image_freertos.c` | FreeRTOS | **Main demo** (Vitis app `ddr2_test`). Receives images from the Wi-Fi uploader (RGB565 or RGB888) or the bridge firmware (`/img all`, RGB565), streams them onto the LCD, classifies them with the CNN, and shows the class, PASS/FAIL against the expected class, the scores and the end-to-end time. Holds each result for 3 s (`IMAGE_HOLD_MS`). The console prints a receive / CNN timing breakdown. |
-| `test_mbwb_cnn_freertos.c` | FreeRTOS | CNN self-test: ID, weight-ROM CRC, the 5 images from `cnn_test_images.h` in polling and interrupt mode against the TFLite reference scores. Shows each image and its result on the LCD. Its expected cycle count and ROM CRC are still those of the original CNN core (see *Open items*). |
+| `test_mbwb_esp_image_freertos.c` | FreeRTOS | **Main demo** (Vitis app `ddr2_test`). Receives images from the Wi-Fi uploader (RGB565 or RGB888) or the bridge firmware (`/img all`, RGB565), buffers them in DDR2 (or streams them onto the LCD), classifies them with the CNN, and shows the class, PASS/FAIL against the expected class, the scores and the end-to-end time. Holds each result for 3 s (`IMAGE_HOLD_MS`). The console prints a receive / CNN timing breakdown; the seven-segment display shows the CNN and receive times. Switches 0–8 turn individual speed-ups off for the demo (see *Demo switches*). The console also prints how the ESP32 paced the image (`link: N SPI transactions, kbit/s`). |
+| `test_mbwb_cnn_freertos.c` | FreeRTOS | CNN self-test: ID, weight-ROM CRC, the 5 images from `cnn_test_images.h` in polling and interrupt mode against the TFLite reference scores. Shows each image and its result on the LCD. Expects the 8-lane core (420,695 cycles, ROM CRC `0xd4492aeb`). |
 | `flash_bootloader.c` | standalone | Not a test: the QSPI flash bootloader (Vitis app `flash_boot`, linked into local BRAM with `flash_bootloader_lscript.ld`). See [docs/flash-boot.md](docs/flash-boot.md). |
 | `test_mbwb_espspi_lcd.c` | standalone | Link echo and bulk test, with each message drawn on the LCD |
 | `test_mbwb_espspi.c` | standalone | Self-test of the link from the MicroBlaze side, then link mode: echoes lines and answers the bulk test (mailbox `0x01LLLLLL`) with a CRC-32 |
@@ -200,12 +228,27 @@ The FPGA side is described at the top of `sw/apps/test_mbwb_esp_image_freertos.c
 2. Run `py -3 -I scripts/make_esp_images.py` from the repo root. It writes `PlatformIO/ESP32_bridge/images/`: `images.bin` (embedded in the firmware), `esp_images.h`, and `preview/` PNGs, which include the 64×64 version the CNN sees.
 3. Rebuild and upload the firmware. About 18 images fit in the app partition.
 
+#### Demo switches (`test_mbwb_esp_image_freertos.c`)
+All switches down is the fastest version. Each switch up turns one speed-up off again, so its effect shows in the next image's timing (console breakdown and seven-segment display). The switches are read at the start of each image; LEDs 0–8 show them.
+
+| Switch | Down (fast) | Up (slow) |
+|---|---|---|
+| SW0 | Frame buffer in DDR2; image drawn while the CNN runs | Each row drawn on the LCD as it arrives |
+| SW1 | LCD SPI at 25 MHz | 12.5 MHz (driver default) |
+| SW2 | RX FIFO read as 32-bit words, pixels built in the same pass | Byte by byte, separate pixel pass |
+| SW3 | CRC-32 four bytes per step | One byte per step |
+| SW4 | Downscale with block sums in registers and lookup tables | Per-pixel array updates |
+| SW5 | Caches on | I- and D-cache off (very slow: the code runs from DDR2) |
+| SW6 | Quad SPI offered to the ESP32 (needs the IO2/IO3 wires and quad uploader firmware) | Single-line SPI |
+| SW7 | CRC-32 in hardware, pixels read as ready-made RGB565 pairs | CRC-32 in software (SW3 picks the version) |
+| SW8 | Downscale in hardware, written straight into the CNN | Downscale in software (SW4 picks the version), CNN loaded row by row |
+
 #### 3b. Wi-Fi uploader (`ESP32-image-uploader`)
 A web page hosted on the ESP32 (LittleFS) lets you choose a photo, select the expected animal, crop a square and pick 16- or 24-bit colour. The browser converts the image to 320×320 raw pixels; the ESP32 buffers it in PSRAM and forwards it over SPI. The page reports success once the FPGA's byte count and CRC-32 match. The classification appears on the LCD and in the ESP32 serial monitor.
 
 The folder is a plain copy of the teammate's repository (https://github.com/jvandag/ESP32-image-uploader); its own `.gitignore` keeps `.pio/`, `web/node_modules/`, `data/` and `include/secrets.h` out of git.
 
-This project's board uses the **`esp32s3_n16r8`** environment: 16 MB flash, octal PSRAM, `partitions_16MB.csv`, and the same pins as the bridge (CS 10, MOSI 11, SCLK 12, MISO 13). The default environment is the teammate's Feather ESP32 V2, so select the S3 environment explicitly:
+This project's board uses the **`esp32s3_n16r8`** environment: 16 MB flash, octal PSRAM, `partitions_16MB.csv`, and the same pins as the bridge (CS 10, MOSI 11, SCLK 12, MISO 13), plus the quad data lines IO2 = GPIO14 and IO3 = GPIO21 (GPIO9 preferred, see `platformio.ini`). The image payload goes out double-buffered (the next 4 KB chunk is copied from PSRAM while the current one is on the wire), as quad writes when the FPGA offers them (SW6 down), otherwise single-line; the serial monitor prints `[spi] <bytes> in <ms> (<Mbit/s>), quad|single-line, <writes>, <polls>` per image. The default environment is the teammate's Feather ESP32 V2, so select the S3 environment explicitly:
 - **VS Code:** open `PlatformIO/ESP32-image-uploader` as the folder, then choose `env:esp32s3_n16r8` in the status-bar environment picker, or use the `esp32s3_n16r8` tasks in the PlatformIO sidebar.
 - **Command line:** `pio run -e esp32s3_n16r8 ...`
 
@@ -254,13 +297,20 @@ JTAG development is unchanged.
 **Full instructions, updating and troubleshooting: [docs/flash-boot.md](docs/flash-boot.md).**
 
 ### Simulation
-Run `sim\run_sim.bat` (full Wishbone subsystem with the CNN, using the fast weight-ROM model), `sim\esp32_spi\run_sim_esp_spi.bat` (`wb_esp_spi`, 14 tests including an SCLK sweep from 10 to 24 MHz) or `sim\esp32_uart\run_sim_esp.bat` (`wb_esp`, 14 tests). Each runs xsim in batch mode and ends with `TEST PASSED`. If Vivado isn't installed in `C:\AMDDesignTools\2026.1`, edit `VIVADO_BIN` at the top of each `.bat` file first.
+Run `sim\run_sim.bat` (full Wishbone subsystem with the CNN, using the fast weight-ROM model), `sim\cnn_cdc\run_sim_cnn_cdc.bat`, `sim\esp32_spi\run_sim_esp_spi.bat` or `sim\esp32_uart\run_sim_esp.bat` (`wb_esp`, 14 tests). `run_sim_cnn_cdc.bat` runs the CNN behind `wb_cnn_cdc` with a 100 MHz bus clock and an unrelated 150 MHz CNN clock: ROM readback, one frame over Wishbone, one through the image stream in back-to-back pairs, every tensor byte checked against TFLite. `run_sim_esp_spi.bat` runs two testbenches:
+- `tb_wb_esp_spi`: 17 tests, including an SCLK sweep from 10 to 24 MHz, quad writes at 10/20/24 MHz with a check that the FPGA and the ESP32 never drive IO1 at the same time, the hardware CRC, `ESP_RXPIX32` and `ESP_RXPIX888` (including a full RGB888 row), and the downscaler's CNN words for one block row of RGB565 and RGB888.
+- `tb_esp_downscale`: whole 320×320 images (random, white, black; both depths), bit-exact against a model of the MicroBlaze downscale.
+
+The CNN's own testbench (`Verilog-MobileNet/sim/run.ps1`) loads every second frame through the new hardware stream port and checks it bit-exact against TFLite. Each runs xsim in batch mode and ends with `TEST PASSED`. If Vivado isn't installed in `C:\AMDDesignTools\2026.1`, edit `VIVADO_BIN` at the top of each `.bat` file first.
 
 ## Open items
 - **Flash boot on a cold power-on.** Booting from flash works after PROG, but a power cycle leaves a blank screen until PROG is pressed. Next check: is the DONE LED on after power-on? If it's off, retry with Vivado/Vitis disconnected or with a USB charger (a connected `hw_server` can interrupt configuration). If it's on, test whether the app is running with an ESP32 upload (it may be LCD start-up timing). See *Troubleshooting* in [docs/flash-boot.md](docs/flash-boot.md).
-- **24-bit (RGB888) uploads end to end.** The FPGA app accepts them; confirm on the board with a rebuilt `ddr2_test`.
-- **CNN self-test expectations.** `test_mbwb_cnn_freertos.c` still expects the original core's cycle count and weight-ROM CRC; update them for the 4-lane core.
+- **24-bit (RGB888) uploads end to end.** The FPGA app accepts them, and the hardware CRC and downscaler handle RGB888 in simulation; not yet confirmed on the board (all of today's tests were RGB565).
 - **CNN submodule pointer.** This repository points `Verilog-MobileNet` at commits on the local branch `cnn-speedup`, which aren't in the teammate's repository yet. Don't push this repository until they are, or reset the pointer to `6d0952f`.
 - **Uploader upstream.** `PlatformIO/ESP32-image-uploader` is now a copy inside this repository. Later changes in the teammate's repository have to be copied over by hand, and our `esp32s3_n16r8` changes are not upstream.
-- **LCD redraw time.** Options under consideration: drop the "Classifying..." screen, stop full-panel clears, faster LCD clock.
-- **CNN downscale method.** The FPGA uses a 5×5 box average (320 → 64), but the model was trained on bilinear-resized CIFAR-10 images. Real photos are likely to score below the 81.65% validation accuracy.
+- **LCD time is now the biggest delay.** The result appears about 140 ms after classification: the image takes 67 ms (25 MHz LCD SPI) and the result text about 60 ms. Options: fewer redraws, a two-pixel LCD data register, LCD DMA.
+- **CNN speed-ups done (2026-12-02).** 8 lanes, no per-group overhead, pipelined for 150 MHz, own clock through `wb_cnn_cdc`: 2.8 ms on the board (was 14.2 ms). The CNN alone routed out of context at 150 MHz with WNS +0.39 ns; the 200 MHz MIG clock would need another round of pipelining for ~0.7 ms.
+- **CNN accuracy.** The model was trained on CIFAR-10 (32×32 images enlarged with bilinear resizing). The FPGA sends real photos box-averaged 320 → 64, so real-photo accuracy is probably below the 81.65% validation figure. Plan: measure on real photos, then retrain the same network on real high-resolution photos (Open Images / COCO, plus CUB birds and Oxford Pets) with the FPGA's box downscale. Same weight size, so no hardware change. Moving weights to DDR2 with a BRAM cache is only needed for a much larger network.
+- **ESP32 quad pin IO3 is on GPIO21, not GPIO9.** It works at 20 MHz. But GPIO21 isn't one of the S3's IO_MUX pins, so the whole SPI bus goes through the GPIO matrix, with a slower MISO input path. Moving the wire to GPIO9 and setting `-DFPGA_PIN_IO3=9` restores IO_MUX.
+- **Uploader host SPI tests** (`PlatformIO/ESP32-image-uploader/test/host`) still model the old API. The new send loop uses polled start/end, a half-duplex quad device and a software CS, so the fake ESP-IDF headers need those calls before `scripts/test-spi.ps1` will build again. Not run: no MSVC on this machine.
+- **ATTN moved to JB1.** JB2 is now quad IO3. The `ESP32_bridge` firmware expects ATTN on GPIO9; it still works by polling, but wire JB1 to its ATTN pin if it's needed.

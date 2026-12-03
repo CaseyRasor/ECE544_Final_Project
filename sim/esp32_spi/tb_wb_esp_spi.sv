@@ -4,12 +4,21 @@
  *
  * Drives wb_esp_spi over Wishbone (one-cycle STB, CYC held until ACK, as
  * axilite2wbsp does) and models the ESP32 as the SPI master (mode 0, MSB
- * first).  The master samples MISO miso_dly ns after its rising SCLK edge.
- * A real ESP32-S3 samples noticeably late (hardware showed MISO read one bit
- * late with the v1.0 slave), so most tests use 30 ns, and the speed sweep
- * checks both ends of the valid sampling window at each SCLK rate.
+ * first).  The master samples MISO miso_dly ns after its rising SCLK edge
+ * (negative: before it).  MISO reaches the master T_PAD ns after the FPGA
+ * changes it (output flip-flop to pad, board, ESP32 input).  Since slave v1.2
+ * MISO changes on the falling edge itself, so each bit is valid from
+ * T_PAD - T/2 to T_PAD + T/2 around the rising edge; the speed sweep samples
+ * near both ends of that window and right on the edge (as the ESP32-S3 does)
+ * at each SCLK rate.
  *
  * Small FIFOs (64 RX / 32 TX) keep the overflow tests short.
+ *
+ * v2.0 tests (15-17): quad writes (command on MOSI, payload on four lines;
+ * the testbench flags any cycle in which the FPGA and the ESP32 both drive
+ * IO1/MISO), the hardware CRC-32, ESP_RXPIX32, and the downscaler's CNN words
+ * for one block row of RGB565 and RGB888 against a model of the MicroBlaze
+ * code.  tb_esp_downscale.sv checks whole images.
  */
 `timescale 1ns/1ps
 `default_nettype wire
@@ -25,7 +34,8 @@ module tb_wb_esp_spi;
                            R_RXTHRESH=8'h10, R_MAILBOX=8'h14, R_TXTHRESH=8'h18,
                            R_XFERCNT=8'h1C, R_TXDATA=8'h20, R_TXDATA32=8'h24,
                            R_RXDATA=8'h28, R_RXDATA32=8'h2C, R_ID=8'h30, R_FIFOSZ=8'h34,
-                           R_LASTLEN=8'h38;
+                           R_LASTLEN=8'h38, R_RXCRC=8'h3C, R_DSCTRL=8'h40, R_DSCOUNT=8'h44,
+                           R_RXPIX32=8'h48, R_RXPIX888=8'h4C;
 
     // CTRL bits
     localparam logic [31:0] C_RXIRQ=32'h01, C_TXIRQ=32'h02, C_XFERIRQ=32'h04, C_MBOXIRQ=32'h08,
@@ -37,7 +47,8 @@ module tb_wb_esp_spi;
     localparam logic [31:0] W1C_ALL = 32'h001F_0000;
 
     // SPI command byte
-    localparam logic [7:0] CMD_POLL=8'h00, CMD_WRITE=8'h01, CMD_READ=8'h02, CMD_MBOX=8'h04;
+    localparam logic [7:0] CMD_POLL=8'h00, CMD_WRITE=8'h01, CMD_READ=8'h02, CMD_MBOX=8'h04,
+                           CMD_QWRITE=8'h81;
 
     logic clk = 0, rst = 1;
     always #5 clk = ~clk;		// 100 MHz
@@ -47,7 +58,17 @@ module tb_wb_esp_spi;
     logic ack;
 
     logic sclk = 0, cs_n = 1, mosi = 0;
-    logic miso, attn, irq;
+    logic io2 = 1, io3 = 1;		// ESP32 WP/HD: idle high
+    logic esp_io1 = 0, esp_io1_en = 0;	// the ESP32 driving IO1 (quad data)
+    localparam realtime T_PAD = 8.0;	// FPGA MISO flip-flop to ESP32 input
+    wire  miso_out, miso_oe, io1_pin, miso;
+    logic attn, irq;
+    logic ds_we;
+    logic [31:0] ds_word;
+    // the shared IO1 / MISO wire, driven by the FPGA or the ESP32
+    assign io1_pin = miso_oe    ? miso_out : 1'bz;
+    assign io1_pin = esp_io1_en ? esp_io1  : 1'bz;
+    assign #(T_PAD) miso = io1_pin;
 
     wb_esp_spi #(
         .RX_LG(RX_LG), .TX_LG(TX_LG)
@@ -55,12 +76,21 @@ module tb_wb_esp_spi;
         .i_clk(clk), .i_reset(rst),
         .i_wb_cyc(cyc), .i_wb_stb(stb), .i_wb_we(we), .i_wb_addr(addr),
         .i_wb_data(wdata), .i_wb_sel(4'hF), .o_wb_data(rdata), .o_wb_ack(ack),
-        .ESP_SCLK(sclk), .ESP_CS_N(cs_n), .ESP_MOSI(mosi), .ESP_MISO(miso),
-        .ESP_ATTN(attn), .o_irq(irq)
+        .ESP_SCLK(sclk), .ESP_CS_N(cs_n), .ESP_MOSI(mosi), .ESP_MISO(miso_out),
+        .ESP_MISO_OE(miso_oe), .ESP_IO1(io1_pin), .ESP_IO2(io2), .ESP_IO3(io3),
+        .ESP_ATTN(attn), .o_ds_we(ds_we), .o_ds_word(ds_word), .o_irq(irq)
     );
 
     int errors = 0;
     `define CHECK(cond, msg) if (!(cond)) begin $error msg; errors++; end
+
+    // bus contention on IO1: both ends driving
+    int contention = 0;
+    always @(posedge clk) if (miso_oe === 1'b1 && esp_io1_en) contention++;
+
+    // CNN words from the downscaler
+    logic [31:0] ds_got [$];
+    always @(posedge clk) if (ds_we) ds_got.push_back(ds_word);
 
     // ---------------- Wishbone master ----------------
     task automatic wb_xfer(input logic w, input logic [7:0] off, input logic [31:0] d,
@@ -162,6 +192,76 @@ module tb_wb_esp_spi;
         #(t_gap);
     endtask
 
+    // quad write: CMD on MOSI, then two 4-bit clocks per byte, high nibble
+    // first, {IO3, IO2, IO1, IO0}.  The ESP32 drives IO1 only after the
+    // command byte and releases it before CS# goes high.
+    task automatic spi_quad_write(input logic [7:0] payload [$]);
+        cs_n = 0;
+        #(t_css);
+        for (int k = 7; k >= 0; k--) begin
+            mosi = CMD_QWRITE[k];
+            #(hp); sclk = 1; #(hp); sclk = 0;
+        end
+        esp_io1_en = 1;
+        foreach (payload[i]) begin
+            for (int n = 1; n >= 0; n--) begin
+                {io3, io2, esp_io1, mosi} = payload[i][4*n +: 4];
+                #(hp); sclk = 1; #(hp); sclk = 0;
+            end
+        end
+        #(t_csh);
+        esp_io1_en = 0;
+        io2 = 1; io3 = 1; mosi = 0;
+        cs_n = 1;
+        #(t_gap);
+    endtask
+
+    // zlib CRC-32 of a byte list
+    function automatic logic [31:0] crc32(input logic [7:0] b [$]);
+        logic [31:0] c = 32'hFFFF_FFFF;
+        foreach (b[i]) begin
+            c ^= {24'h0, b[i]};
+            for (int k = 0; k < 8; k++) c = c[0] ? ((c >> 1) ^ 32'hEDB8_8320) : (c >> 1);
+        end
+        return ~c;
+    endfunction
+
+    // The MicroBlaze downscale (downscale_row/downscale_finish): 5x5 box
+    // average of 320-pixel rows, RGB565 expanded to 8 bits, words with the
+    // first byte in [7:0].  Only complete 5-row block rows are produced.
+    function automatic void ds_model(input logic [7:0] img [$], input bit d24,
+                                     output logic [31:0] words [$]);
+        int bpp = d24 ? 3 : 2;
+        int rows = img.size() / (320 * bpp);
+        logic [7:0] outb [$];
+        words.delete();
+        for (int by = 0; by < rows / 5; by++)
+            for (int bx = 0; bx < 64; bx++) begin
+                int sum [3] = '{0, 0, 0};
+                for (int yy = 0; yy < 5; yy++)
+                    for (int xx = 0; xx < 5; xx++) begin
+                        int o = ((by * 5 + yy) * 320 + bx * 5 + xx) * bpp;
+                        if (d24) begin
+                            sum[0] += img[o]; sum[1] += img[o + 1]; sum[2] += img[o + 2];
+                        end
+                        else begin
+                            logic [15:0] px = {img[o], img[o + 1]};
+                            logic [4:0] r5 = px[15:11], b5 = px[4:0];
+                            logic [5:0] g6 = px[10:5];
+                            sum[0] += {r5, r5[4:2]}; sum[1] += {g6, g6[5:4]}; sum[2] += {b5, b5[4:2]};
+                        end
+                    end
+                for (int c = 0; c < 3; c++) outb.push_back(8'((sum[c] + 12) / 25));
+            end
+        for (int i = 0; i < outb.size(); i += 4)
+            words.push_back({outb[i + 3], outb[i + 2], outb[i + 1], outb[i]});
+    endfunction
+
+    // RGB888 -> RGB565 as the MicroBlaze did it: (r >> 3) << 11 | (g >> 2) << 5 | b >> 3
+    function automatic logic [15:0] to565(input logic [7:0] r, g, b);
+        return {r[7:3], g[7:2], b[7:3]};
+    endfunction
+
     // header + payload helpers
     typedef struct {
         logic [7:0]  sync;
@@ -204,6 +304,71 @@ module tb_wb_esp_spi;
         esp_txn(CMD_POLL, 0, none, 0, h, pin);
     endtask
 
+    // Send a byte list with quad writes, flow-controlled by status polls,
+    // while a second process (the "CPU") drains the RX FIFO 4 bytes at a time.
+    task automatic quad_stream(input logic [7:0] data [$], output logic [7:0] got [$]);
+        int sent = 0;
+        got.delete();
+        fork
+            begin	// ESP32
+                hdr_t hh;
+                while (sent < data.size()) begin
+                    int chunk;
+                    esp_poll(hh);
+                    chunk = (hh.rx_free < data.size() - sent) ? hh.rx_free : data.size() - sent;
+                    if (chunk >= 16 || chunk == data.size() - sent) begin
+                        spi_quad_write(data[sent : sent + chunk - 1]);
+                        sent += chunk;
+                    end
+                end
+            end
+            begin	// CPU
+                logic [31:0] qq;
+                while (got.size() < data.size()) begin
+                    rd(R_LEVEL, qq);
+                    if (qq[15:0] >= 4) begin
+                        rd(R_RXDATA32, qq);
+                        got.push_back(qq[7:0]); got.push_back(qq[15:8]);
+                        got.push_back(qq[23:16]); got.push_back(qq[31:24]);
+                    end
+                end
+            end
+        join
+    endtask
+
+    // Stream an RGB888 row with quad writes while the CPU reads RXPIX888
+    // (6 bytes per read); count pixel pairs that differ from to565().
+    task automatic quad_stream_px888(input logic [7:0] data [$], output int bad);
+        int sent = 0, got = 0;
+        bad = 0;
+        fork
+            begin
+                hdr_t hh;
+                while (sent < data.size()) begin
+                    int chunk;
+                    esp_poll(hh);
+                    chunk = (hh.rx_free < data.size() - sent) ? hh.rx_free : data.size() - sent;
+                    if (chunk >= 16 || chunk == data.size() - sent) begin
+                        spi_quad_write(data[sent : sent + chunk - 1]);
+                        sent += chunk;
+                    end
+                end
+            end
+            begin
+                logic [31:0] qq;
+                while (got < data.size()) begin
+                    rd(R_LEVEL, qq);
+                    if (qq[15:0] >= 6) begin
+                        rd(R_RXPIX888, qq);
+                        if (qq !== {to565(data[got + 3], data[got + 4], data[got + 5]),
+                                    to565(data[got], data[got + 1], data[got + 2])}) bad++;
+                        got += 6;
+                    end
+                end
+            end
+        join
+    endtask
+
     task automatic expect_bytes(input logic [7:0] got [$], input logic [7:0] exp [$],
                                 input string what);
         if (got.size() != exp.size()) begin
@@ -225,13 +390,15 @@ module tb_wb_esp_spi;
     hdr_t        h;
     logic [7:0]  a [$], b [$], c [$], none [$];
     // {SCLK half period, MISO sample delay} pairs, each inside the valid
-    // window [-(T/2) + 30, T/2 + 20] ns with >= 5 ns to spare
-    realtime     sweep [10][2] = '{
-        '{50.0, -15.0}, '{50.0, 30.0}, '{50.0, 65.0},	// 10 MHz
-        '{31.25, 5.0},  '{31.25, 45.0},					// 16 MHz
-        '{25.0, 10.0},  '{25.0, 40.0},					// 20 MHz
-        '{20.5, 15.0},  '{20.5, 35.0},					// ~24.4 MHz
+    // window [T_PAD - T/2, T_PAD + T/2] ns with >= 5 ns to spare, plus a
+    // sample right on the rising edge (0 ns) at every rate
+    realtime     sweep [13][2] = '{
+        '{50.0, -35.0},  '{50.0, 0.0},  '{50.0, 45.0},	// 10 MHz
+        '{31.25, -18.0}, '{31.25, 0.0}, '{31.25, 30.0},	// 16 MHz
+        '{25.0, -12.0},  '{25.0, 0.0},  '{25.0, 25.0},	// 20 MHz
+        '{20.5, -8.0},   '{20.5, 0.0},  '{20.5, 20.0},	// ~24.4 MHz
         '{50.0, 30.0}};									// back to 10 MHz
+    realtime     qspeed [3] = '{50.0, 25.0, 20.5};		// quad: 10, 20, ~24.4 MHz
 
     initial begin
         repeat (10) @(posedge clk);
@@ -455,13 +622,96 @@ module tb_wb_esp_spi;
             $display("[%0t] 14. %.1f MHz SCLK, MISO sampled %0.0f ns: done", $time, 500.0 / hp, miso_dly);
         end
 
+        // ================= 15. quad writes =================
+        t_gap    = 100.0;
+        miso_dly = 0.0;		// polls in between: sample on the edge, as the ESP32-S3 does
+        foreach (qspeed[s]) begin
+            hp    = qspeed[s];
+            t_css = hp;
+            t_csh = hp;
+            wr(R_RXCRC, 0);
+            rand_bytes(RX_N - 4, a);
+            spi_quad_write(a);
+            `CHECK(miso_oe === 1'b1, ("MISO not driven again after a quad write"))
+            rd(R_LEVEL, q);   `CHECK(q[15:0] == RX_N - 4, ("quad RX level %0d", q[15:0]))
+            rd(R_LASTLEN, q); `CHECK(q == RX_N - 4, ("quad LASTLEN %0d", q))
+            rd(R_RXCRC, q);   `CHECK(q === crc32(a), ("quad CRC %h, expected %h", q, crc32(a)))
+            rd(R_STATUS, q);  `CHECK((q & W1C_ALL & ~(32'(1) << S_XFER)) == 0, ("quad errors %h", q))
+            cpu_recv(RX_N - 4, b);
+            expect_bytes(b, a, $sformatf("quad payload @ %.1f MHz", 500.0 / hp));
+            esp_poll(h);      `CHECK(h.rx_free == RX_N, ("poll after quad: rx_free %0d", h.rx_free))
+            wr(R_STATUS, W1C_ALL);
+            $display("[%0t] 15. quad write @ %.1f MHz: done", $time, 500.0 / hp);
+        end
+        `CHECK(contention == 0, ("IO1 driven by both ends for %0d cycles", contention))
+
+        // ================= 16. RXPIX32 =================
+        hp = 25.0; t_css = hp; t_csh = hp;
+        a = '{8'h12, 8'h34, 8'h56, 8'h78, 8'h9A, 8'hBC, 8'hDE, 8'hF0};
+        spi_quad_write(a);
+        rd(R_RXPIX32, q); `CHECK(q === 32'h5678_1234, ("RXPIX32 %h", q))
+        rd(R_RXDATA32, q); `CHECK(q === 32'hF0DE_BC9A, ("RXDATA32 after RXPIX32 %h", q))
+        rd(R_RXPIX32, q); `CHECK(q === 32'h0, ("RXPIX32 empty %h", q))
+        rd(R_STATUS, q);  `CHECK(q[S_UND], ("RXPIX32 underrun not flagged"))
+        wr(R_STATUS, W1C_ALL);
+        $display("[%0t] 16. RXPIX32 done", $time);
+
+        // ================= 16b. RXPIX888 =================
+        // R0 G0 B0 R1 G1 B1, twice; then 4 bytes left: underrun, nothing popped
+        a = '{8'hF8, 8'hFC, 8'hF8, 8'h12, 8'h34, 8'h56,
+              8'h00, 8'h00, 8'hFF, 8'h87, 8'h65, 8'h43,
+              8'hAA, 8'hBB, 8'hCC, 8'hDD};
+        spi_quad_write(a);
+        rd(R_RXPIX888, q);
+        `CHECK(q === {5'h02, 6'h0D, 5'h0A, 5'h1F, 6'h3F, 5'h1F}, ("RXPIX888 #1 %h", q))
+        rd(R_RXPIX888, q);
+        `CHECK(q === {5'h10, 6'h19, 5'h08, 5'h00, 6'h00, 5'h1F}, ("RXPIX888 #2 %h", q))
+        rd(R_RXPIX888, q); `CHECK(q === 32'h0, ("RXPIX888 with 4 bytes %h", q))
+        rd(R_STATUS, q);   `CHECK(q[S_UND], ("RXPIX888 underrun not flagged"))
+        rd(R_RXDATA32, q); `CHECK(q === 32'hDDCC_BBAA, ("bytes after RXPIX888 underrun %h", q))
+        wr(R_STATUS, W1C_ALL);
+        // whole 320-pixel RGB888 row through RXPIX888 vs a software conversion
+        begin
+            logic [7:0] row [$];
+            int bad = 0;
+            rand_bytes(960, row);
+            quad_stream_px888(row, bad);
+            `CHECK(bad == 0, ("RXPIX888 row: %0d wrong pixel pairs", bad))
+        end
+        $display("[%0t] 16b. RXPIX888 done", $time);
+
+        // ===== 17. downscaler: one block row (5 image rows) per depth =====
+        for (int d24 = 0; d24 < 2; d24++) begin
+            logic [31:0] exp_w [$];
+            rand_bytes(5 * 320 * (d24 ? 3 : 2), a);
+            for (int i = 0; i < 30; i++) a[i] = 8'hFF;	// a full-scale block
+            ds_got.delete();
+            wr(R_RXCRC, 0);
+            wr(R_DSCTRL, d24 ? 32'h3 : 32'h1);
+            quad_stream(a, b);
+            expect_bytes(b, a, $sformatf("downscale stream payload (depth %0d)", d24 ? 24 : 16));
+            repeat (20) @(posedge clk);
+            ds_model(a, d24, exp_w);
+            `CHECK(ds_got.size() == 48, ("downscaler words %0d, expected 48", ds_got.size()))
+            for (int i = 0; i < 48 && i < ds_got.size(); i++)
+                `CHECK(ds_got[i] === exp_w[i], ("downscale word %0d = %h, expected %h", i, ds_got[i], exp_w[i]))
+            rd(R_DSCOUNT, q); `CHECK(q == 48, ("DSCOUNT %0d", q))
+            rd(R_DSCTRL, q);  `CHECK(q === (d24 ? 32'h3 : 32'h1), ("DSCTRL %h (not done yet)", q))
+            rd(R_RXCRC, q);   `CHECK(q === crc32(a), ("stream CRC %h, expected %h", q, crc32(a)))
+            rd(R_STATUS, q);  `CHECK((q & W1C_ALL & ~(32'(1) << S_XFER)) == 0, ("stream errors %h", q))
+            wr(R_STATUS, W1C_ALL);
+            wr(R_DSCTRL, 0);
+            $display("[%0t] 17. downscaler RGB%0d block row done", $time, d24 ? 888 : 565);
+        end
+        `CHECK(contention == 0, ("IO1 driven by both ends for %0d cycles", contention))
+
         if (errors == 0) $display("*** TEST PASSED ***");
         else             $display("*** TEST FAILED: %0d errors ***", errors);
         $finish;
     end
 
     initial begin
-        #5ms;
+        #50ms;
         $error("timeout");
         $finish;
     end

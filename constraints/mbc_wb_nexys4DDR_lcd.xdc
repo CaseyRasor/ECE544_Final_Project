@@ -137,19 +137,36 @@ set_property -dict { PACKAGE_PIN E17   IOSTANDARD LVCMOS33 } [get_ports { LCD_BL
 ## Pmod JB, front view; fits a 2x5 connector over the VCC..2/8 columns:
 ##            VCC  GND   4    3    2    1        <- top row
 ##            VCC  GND  10    9    8    7        <- bottom row
-##   JB4  = ESP_CS_N  (ESP32 GPIO10, FSPICS0)   JB10 = ESP_MOSI (ESP32 GPIO11, FSPID)
-##   JB3  = ESP_SCLK  (ESP32 GPIO12, FSPICLK)   JB9  = ESP_MISO (ESP32 GPIO13, FSPIQ)
-##   JB2  = ESP_ATTN  (ESP32 GPIO9, input)      JB8  = spare
+##   JB4  = ESP_CS_N  (ESP32 GPIO10, FSPICS0)   JB10 = ESP_MOSI (ESP32 GPIO11, FSPID)  quad IO0
+##   JB3  = ESP_SCLK  (ESP32 GPIO12, FSPICLK)   JB9  = ESP_MISO (ESP32 GPIO13, FSPIQ)  quad IO1
+##   JB2  = ESP_IO3   (ESP32 GPIO9,  FSPIHD)    JB8  = ESP_IO2  (ESP32 GPIO14, FSPIWP)
+##   JB1  = ESP_ATTN  (ESP32 input, optional)   JB7  = spare
+##   (JB2 is currently wired to GPIO21; GPIO9 is preferred, see the uploader's platformio.ini)
 ##   GND must be connected.  Do NOT connect Pmod VCC to the ESP32 - power it from its own USB.
-## CS# is pulled up and SCLK/MOSI pulled down so an unplugged link reads as idle.
+## Quad SPI (wb_esp_spi v2.0) uses the S3's WP/HD IO_MUX pins, so JB2 (wired
+## to GPIO9 for ATTN before) is now IO3, and ATTN moved to JB1.  The uploader
+## does not use ATTN; the older ESP32_bridge firmware does (wire JB1 to its
+## ATTN GPIO if it is still used).
+## CS# is pulled up and SCLK/MOSI pulled down so an unplugged link reads as
+## idle; IO2/IO3 are pulled up (QSPI WP#/HOLD# idle high).
 set_property -dict { PACKAGE_PIN H14   IOSTANDARD LVCMOS33 PULLUP TRUE }   [get_ports { ESP_CS_N }]; #jb[4]
 set_property -dict { PACKAGE_PIN H16   IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { ESP_MOSI }]; #jb[10]
 set_property -dict { PACKAGE_PIN G16   IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { ESP_SCLK }]; #jb[3]
 set_property -dict { PACKAGE_PIN G13   IOSTANDARD LVCMOS33 }               [get_ports { ESP_MISO }]; #jb[9]
-set_property -dict { PACKAGE_PIN F16   IOSTANDARD LVCMOS33 }               [get_ports { ESP_ATTN }]; #jb[2]
-## The SPI inputs are oversampled by the 100 MHz system clock through 2-FF
-## synchronizers, so there is no SCLK clock domain to time.
-set_false_path -from [get_ports { ESP_SCLK ESP_CS_N ESP_MOSI }]
+set_property -dict { PACKAGE_PIN F13   IOSTANDARD LVCMOS33 PULLUP TRUE }   [get_ports { ESP_IO2 }];  #jb[8]
+set_property -dict { PACKAGE_PIN F16   IOSTANDARD LVCMOS33 PULLUP TRUE }   [get_ports { ESP_IO3 }];  #jb[2]
+set_property -dict { PACKAGE_PIN D14   IOSTANDARD LVCMOS33 }               [get_ports { ESP_ATTN }]; #jb[1]
+## The SPI inputs (including the quad data lines, and MISO read back as IO1)
+## are oversampled by the 100 MHz system clock through 2-FF synchronizers.  The one exception is the MISO output flip-flop in
+## esp_spi_slave.sv (v1.2), clocked on falling SCLK edges so MISO changes right
+## after the edge (needed at 20 MHz).  SCLK is therefore a clock (up to 25 MHz).
+## JB3 is not a clock-capable pin, which is fine at this rate.  Its input
+## (miso_next) is prepared by the system clock one bit ahead, so the crossing
+## is safe by design and left untimed (asynchronous clock group).
+create_clock -name esp_sclk -period 40.000 [get_ports ESP_SCLK]
+set_property CLOCK_DEDICATED_ROUTE FALSE [get_nets ESP_SCLK_IBUF]
+set_clock_groups -asynchronous -group [get_clocks esp_sclk]
+set_false_path -from [get_ports { ESP_SCLK ESP_CS_N ESP_MOSI ESP_MISO ESP_IO2 ESP_IO3 }]
 set_false_path -to   [get_ports { ESP_MISO ESP_ATTN }]
 
 ## DDR2: the MIG's init_calib_complete (ui_clk, 81.25 MHz) holds the 100 MHz
@@ -160,6 +177,19 @@ set_false_path -to   [get_ports { ESP_MISO ESP_ATTN }]
 ## carries its own clock-crossing constraints.)
 set_false_path -from [get_cells -hierarchical -filter {NAME =~ *u_ddr_calib_top/init_calib_complete_reg*}] \
                -to   [get_clocks -of_objects [get_pins u_clkgen/inst/mmcm_adv_inst/CLKOUT0]]
+
+## CNN accelerator clock: clk_wiz_0 clk_out4 (CLKOUT3), 150 MHz.  Every path
+## between it and the 100 MHz bus clock is in hdl/wishbone/wb_cnn_cdc.sv: toggle
+## handshakes with 2-FF (ASYNC_REG) synchronizers, whose data registers are
+## held stable for several clocks before the toggle is seen.  Vivado would
+## otherwise time these as related clocks (both from one MMCM) with a 3.3 ns
+## requirement.  Bound only the routing delay instead.
+set_max_delay -datapath_only 6.0 \
+    -from [get_clocks -of_objects [get_pins u_clkgen/inst/mmcm_adv_inst/CLKOUT0]] \
+    -to   [get_clocks -of_objects [get_pins u_clkgen/inst/mmcm_adv_inst/CLKOUT3]]
+set_max_delay -datapath_only 6.0 \
+    -from [get_clocks -of_objects [get_pins u_clkgen/inst/mmcm_adv_inst/CLKOUT3]] \
+    -to   [get_clocks -of_objects [get_pins u_clkgen/inst/mmcm_adv_inst/CLKOUT0]]
 ## The previous ESP32 UART link (hdl/esp32_uart/wb_esp.sv) used the same header:
 ##   JB4 = ESP_TXD, JB10 = ESP_RXD (PULLUP), JB3 = ESP_RTS_N, JB9 = ESP_CTS_N (PULLUP)
 ## Original JB template:

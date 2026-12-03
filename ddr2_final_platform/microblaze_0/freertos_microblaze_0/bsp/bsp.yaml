@@ -118,8 +118,8 @@ os_config:
       default: axi_uartlite_0
       options:
       - None
-      - axi_uartlite_0
       - mdm_1
+      - axi_uartlite_0
       description: stdin peripheral
     freertos_stdout:
       name: freertos_stdout
@@ -129,8 +129,8 @@ os_config:
       default: axi_uartlite_0
       options:
       - None
-      - axi_uartlite_0
       - mdm_1
+      - axi_uartlite_0
       description: stdout peripheral
     freertos_stream_buffer:
       name: freertos_stream_buffer

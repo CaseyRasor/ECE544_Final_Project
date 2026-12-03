@@ -97,11 +97,15 @@ For the **ESP32-S3 N16R8** (`esp32s3_n16r8` environment), the wiring is the FPGA
 | MOSI | 11 | JB10 |
 | SCLK | 12 | JB3 |
 | MISO | 13 | JB9 |
+| IO2 (quad, WP) | 14 | JB8 |
+| IO3 (quad, HD) | 21 (9 preferred) | JB2 |
 | GND | GND | JB5 or JB11 |
 
-Plug the S3 in through its COM/UART USB port (CH343), not the native USB port.
+IO2/IO3 are only needed for quad writes (FPGA `wb_esp_spi` v2.0). GPIO9 is the S3's IO_MUX pin for HD. On GPIO21, which is the current wiring, ESP-IDF routes the whole SPI bus through the GPIO matrix. That works at 20 MHz but has a slower MISO input path. After moving the wire, set `-DFPGA_PIN_IO3=9`. Removing both IO lines from `platformio.ini` builds a single-line-only firmware.
 
-Pins and clock can be overridden using `-DFPGA_PIN_CS=...`, `-DFPGA_PIN_MOSI=...`, `-DFPGA_PIN_SCLK=...`, `-DFPGA_PIN_MISO=...`, and `-DFPGA_SPI_HZ=...` in PlatformIO `build_flags`; the `esp32s3_n16r8` environment does exactly that. Defaults are SPI mode 0, MSB first, 10 MHz. Keep the reference FPGA link at or below 20 MHz.
+Either USB port can flash the S3. The native USB port (Espressif VID 303A) sometimes needs BOOT + RST to enter download mode. The serial log (`Serial`, including the `[spi]` lines) comes out on the COM/UART port (CH343).
+
+Pins and clock can be overridden using `-DFPGA_PIN_CS=...`, `-DFPGA_PIN_MOSI=...`, `-DFPGA_PIN_SCLK=...`, `-DFPGA_PIN_MISO=...`, `-DFPGA_PIN_IO2=...`, `-DFPGA_PIN_IO3=...` and `-DFPGA_SPI_HZ=...` in PlatformIO `build_flags`; the `esp32s3_n16r8` environment does exactly that (20 MHz, quad pins set). Defaults are SPI mode 0, MSB first, 10 MHz, no quad pins. Keep the FPGA link at or below 20 MHz (the receiver allows 25 MHz).
 
 ## Required FPGA update for 24-bit images
 
@@ -137,7 +141,9 @@ Each full-duplex SPI transaction retains the upstream eight-byte header:
 
 The IMAGE mailbox is `0x02IILLDD`: `II` is a wrapping image index, `LL` is the expected class (bird=0, cat=1, dog=2, horse=3), and `DD` selects the pixel depth. The sender uses `DD=0` for original-compatible RGB565 and `DD=24` (decimal, `0x18`) for RGB888. The patched receiver also accepts explicit `DD=16` (`0x10`).
 
-USER bit `0x0001` is READY, `0x0004` means ready for IMAGE pixel data, and the new capability bit `0x0008` advertises RGB888 support. The ESP32 waits for the IMAGE bit after sending the mailbox. It respects RX_FREE and never writes more than 4,096 payload bytes per transaction. Since header values are captured before the transaction's payload, bytes just sent are subtracted from the cached free-space count.
+USER bit `0x0001` is READY, `0x0004` means ready for IMAGE pixel data, the capability bit `0x0008` advertises RGB888 support, and `0x0010` invites quad writes (the FPGA app sets it while SW6 is down). The ESP32 waits for the IMAGE bit after sending the mailbox. It respects RX_FREE and never writes more than 4,080 payload bytes per transaction (one DMA descriptor including the header). Since header values are captured before the transaction's payload, bytes just sent are subtracted from the cached free-space count.
+
+**Image payload.** `SpiLink::sendPixels` streams the image in chunks. While one chunk is on the wire (polled transfer, no interrupt), the next is copied from PSRAM into a second DMA buffer. Those two buffers are separate from the status-poll buffer: when they were shared, every poll between chunks zeroed 8 bytes of a prepared quad chunk. A status poll runs only when the known free space drops below 512 bytes, and it never sleeps. The old loop's `delay(1)` and per-chunk copy had cut the link to 11 Mbit/s once the FPGA emptied its FIFO faster than the link filled it. With quad pins configured and the `0x0010` bit set, each chunk is a **quad write**: command `0x81` on MOSI, then the payload on MOSI/MISO/IO2/IO3 (high nibble first, IO3 = bit 7), half duplex, with no header. The FPGA releases MISO for it. Quad and single-line use two SPI devices on one bus, so CS (GPIO10) is driven by software. Measured on the FPGA: 66.6 Mbit/s quad (24.6 ms per RGB565 image), 19.3 Mbit/s single-line (84.9 ms). The serial log prints `[spi] <bytes> in <ms> (<Mbit/s>), quad|single-line, <writes> writes, <polls> polls` per image.
 
 Both pixel formats are row-major, top-left first. RGB565 is high byte first; RGB888 is R, G, B with no alpha, padding, or file header. The receiver replies `IMAGE <index> <bytes> bytes crc32=<hex>`, followed by its existing `CLASS ...` output. Stalled transfers and missing receipts produce HTTP errors, and CRC mismatches never report success. Reset the FPGA after a failed partial SPI transfer if it does not recover.
 
@@ -187,4 +193,4 @@ pio run -t buildfs
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/test-spi.ps1
 ```
 
-The browser tests use installed Microsoft Edge and exercise desktop and mobile layouts with a mocked HTTP endpoint. The native SPI tests require Visual Studio C++ Build Tools and compile the production SPI implementation against a fake FPGA peer: both depths, unchanged payloads, legacy compatibility, FIFO backpressure, CRC mismatch, missing reply, bad sync, and receiver stalls. These checks do not replace physical ESP32/FPGA testing. The receiver patch was checked against the upstream source; a Vitis build and end-to-end hardware verification are still required.
+The browser tests use installed Microsoft Edge and exercise desktop and mobile layouts with a mocked HTTP endpoint. The native SPI tests require Visual Studio C++ Build Tools and compile the production SPI implementation against a fake FPGA peer. They have **not** been updated for the 2026-12-02 send loop: the fake ESP-IDF headers lack `spi_device_polling_start/end`, the half-duplex/quad fields and `driver/gpio.h`, so they no longer build. When working, they cover: both depths, unchanged payloads, legacy compatibility, FIFO backpressure, CRC mismatch, missing reply, bad sync, and receiver stalls. These checks do not replace physical ESP32/FPGA testing. The receiver patch was checked against the upstream source; a Vitis build and end-to-end hardware verification are still required.

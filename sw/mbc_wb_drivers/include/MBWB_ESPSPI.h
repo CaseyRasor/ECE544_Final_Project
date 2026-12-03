@@ -245,6 +245,65 @@ u32 MBWB_ESPSPI_rxAvailable(void);
 u32 MBWB_ESPSPI_read(u8 *Buffer, u32 MaxLength);
 
 /**
+ * @brief Read up to @p MaxWords whole 32-bit words without waiting.
+ *
+ * Fast path for bulk data whose length is a multiple of 4: one bus read per
+ * four bytes and no unpacking.  The first byte received is in bits [7:0] of
+ * each word (the same order MBWB_ESPSPI_read() stores bytes in memory).  A
+ * partial word (fewer than 4 bytes in the FIFO) is left in the FIFO.
+ *
+ * Polled RX mode only; with RX interrupts enabled it returns 0.
+ *
+ * @return Number of words copied to @p Words.
+ */
+u32 MBWB_ESPSPI_readWords(u32 *Words, u32 MaxWords);
+
+/**
+ * @brief MBWB_ESPSPI_readWords() for RGB565 pixels sent high byte first
+ *        (wb_esp_spi v2.0, ESP_RXPIX32).
+ *
+ * The hardware swaps the two bytes of each half-word, so each word holds two
+ * ready-to-use RGB565 pixels, the first in bits [15:0]: stored to memory, the
+ * words are the pixels in order.  Polled RX mode only.
+ *
+ * @return Number of words (pixel pairs) copied to @p Words.
+ */
+u32 MBWB_ESPSPI_readPixels(u32 *Words, u32 MaxWords);
+
+/**
+ * @brief MBWB_ESPSPI_readPixels() for RGB888 pixels (wb_esp_spi v2.1, ESP_RXPIX888).
+ *
+ * Each word takes six bytes (two pixels, R G B) from the FIFO and holds them
+ * converted to RGB565 (top 5/6/5 bits), the first pixel in bits [15:0]: the
+ * same layout MBWB_ESPSPI_readPixels() returns for RGB565.  Polled RX mode only.
+ *
+ * @return Number of words (pixel pairs, 6 bytes each) copied to @p Words.
+ */
+u32 MBWB_ESPSPI_readPixels888(u32 *Words, u32 MaxWords);
+
+/**
+ * @brief Restart the hardware CRC-32 of received payload bytes (v2.0).
+ *
+ * Every payload byte that enters the RX FIFO afterwards is included.
+ */
+void MBWB_ESPSPI_crcRestart(void);
+
+/** @brief zlib CRC-32 of the payload bytes since MBWB_ESPSPI_crcRestart(). */
+u32 MBWB_ESPSPI_getCrc(void);
+
+/**
+ * @brief Start (or stop) the hardware image downscaler (v2.0).
+ *
+ * With @p Enable, the next 320x320 image's payload bytes (RGB565, or RGB888
+ * with @p Depth24) are box-averaged to 64x64 RGB888 and written straight
+ * into the CNN's input memory, 3072 words in order.  Restarts at row 0.
+ */
+void MBWB_ESPSPI_downscaleStart(bool Enable, bool Depth24);
+
+/** @brief CNN input words the downscaler has written since its start (3072 = done). */
+u32 MBWB_ESPSPI_getDownscaleCount(void);
+
+/**
  * @brief Read exactly @p Length bytes, waiting as needed.
  *
  * Meant for bulk data such as an image. @p TimeoutUs limits the time with no
