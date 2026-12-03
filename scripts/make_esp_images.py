@@ -10,8 +10,7 @@ Outputs (default: PlatformIO/ESP32_bridge/images/):
   images.bin      all images back to back, 204,800 bytes each, sorted by name
   esp_images.h    image count, size, names and expected class labels
   preview/        NN_name.png      : the 320x320 image decoded back from RGB565
-                  NN_name_64.png   : 5x5 box-average to 64x64 (one possible
-                                     FPGA downscale; for eyeballing only)
+                  NN_name_128.png  : the FPGA's 128x128 area-filtered RGB input
 
 Usage (from the repo root):
   py -3 -I scripts/make_esp_images.py ["animal pics"] [out_dir]
@@ -24,6 +23,9 @@ import numpy as np
 from PIL import Image, ImageOps
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'Verilog-MobileNet/tools'))
+from make_animal_photo_datasets import downscale_128, from_rgb565, to_rgb565
+
 SRC = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / 'animal pics'
 OUT = Path(sys.argv[2]) if len(sys.argv) > 2 else ROOT / 'PlatformIO/ESP32_bridge/images'
 
@@ -40,19 +42,6 @@ def square_320(path):
     s = min(w, h)
     im = im.crop(((w - s) // 2, (h - s) // 2, (w - s) // 2 + s, (h - s) // 2 + s))
     return np.asarray(im.resize((SIZE, SIZE), Image.LANCZOS), dtype=np.uint16)
-
-
-def to_rgb565(rgb):
-    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
-    return ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
-
-
-def from_rgb565(p):
-    r = (p >> 11) & 0x1F
-    g = (p >> 5) & 0x3F
-    b = p & 0x1F
-    rgb = np.stack([(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)], -1)
-    return rgb.astype(np.uint8)
 
 
 def main():
@@ -72,9 +61,7 @@ def main():
         rgb = from_rgb565(px)                       # what the LCD will show
         tag = f'{i:02d}_{re.sub(r"[^a-z0-9]+", "_", path.stem.lower())}'
         Image.fromarray(rgb).save(OUT / 'preview' / f'{tag}.png')
-        small = rgb.reshape(64, 5, 64, 5, 3).mean((1, 3)).round().astype(np.uint8)
-        Image.fromarray(small).resize((256, 256), Image.NEAREST).save(
-            OUT / 'preview' / f'{tag}_64.png')
+        Image.fromarray(downscale_128(rgb)).save(OUT / 'preview' / f'{tag}_128.png')
 
         names.append(path.name)
         labels.append(CLASSES.index(label))

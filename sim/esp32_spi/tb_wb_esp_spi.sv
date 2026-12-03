@@ -226,7 +226,7 @@ module tb_wb_esp_spi;
         return ~c;
     endfunction
 
-    // The MicroBlaze downscale (downscale_row/downscale_finish): 5x5 box
+    // The MicroBlaze downscale (downscale_row/downscale_finish): 2.5:1 area
     // average of 320-pixel rows, RGB565 expanded to 8 bits, words with the
     // first byte in [7:0].  Only complete 5-row block rows are produced.
     function automatic void ds_model(input logic [7:0] img [$], input bit d24,
@@ -235,20 +235,23 @@ module tb_wb_esp_spi;
         int rows = img.size() / (320 * bpp);
         logic [7:0] outb [$];
         words.delete();
-        for (int by = 0; by < rows / 5; by++)
-            for (int bx = 0; bx < 64; bx++) begin
+        for (int by = 0; by < 2 * (rows / 5); by++)
+            for (int bx = 0; bx < 128; bx++) begin
                 int sum [3] = '{0, 0, 0};
-                for (int yy = 0; yy < 5; yy++)
-                    for (int xx = 0; xx < 5; xx++) begin
-                        int o = ((by * 5 + yy) * 320 + bx * 5 + xx) * bpp;
+                for (int yy = 0; yy < 3; yy++)
+                    for (int xx = 0; xx < 3; xx++) begin
+                        int o = ((by * 5 / 2 + yy) * 320 + bx * 5 / 2 + xx) * bpp;
+                        int wy = (yy == ((by % 2) ? 0 : 2)) ? 1 : 2;
+                        int wx = (xx == ((bx % 2) ? 0 : 2)) ? 1 : 2;
+                        int weight = wx * wy;
                         if (d24) begin
-                            sum[0] += img[o]; sum[1] += img[o + 1]; sum[2] += img[o + 2];
+                            sum[0] += weight * int'(img[o]); sum[1] += weight * int'(img[o + 1]); sum[2] += weight * int'(img[o + 2]);
                         end
                         else begin
                             logic [15:0] px = {img[o], img[o + 1]};
                             logic [4:0] r5 = px[15:11], b5 = px[4:0];
                             logic [5:0] g6 = px[10:5];
-                            sum[0] += {r5, r5[4:2]}; sum[1] += {g6, g6[5:4]}; sum[2] += {b5, b5[4:2]};
+                            sum[0] += weight * int'({r5, r5[4:2]}); sum[1] += weight * int'({g6, g6[5:4]}); sum[2] += weight * int'({b5, b5[4:2]});
                         end
                     end
                 for (int c = 0; c < 3; c++) outb.push_back(8'((sum[c] + 12) / 25));
@@ -692,10 +695,10 @@ module tb_wb_esp_spi;
             expect_bytes(b, a, $sformatf("downscale stream payload (depth %0d)", d24 ? 24 : 16));
             repeat (20) @(posedge clk);
             ds_model(a, d24, exp_w);
-            `CHECK(ds_got.size() == 48, ("downscaler words %0d, expected 48", ds_got.size()))
-            for (int i = 0; i < 48 && i < ds_got.size(); i++)
+            `CHECK(ds_got.size() == 192, ("downscaler words %0d, expected 192", ds_got.size()))
+            for (int i = 0; i < 192 && i < ds_got.size(); i++)
                 `CHECK(ds_got[i] === exp_w[i], ("downscale word %0d = %h, expected %h", i, ds_got[i], exp_w[i]))
-            rd(R_DSCOUNT, q); `CHECK(q == 48, ("DSCOUNT %0d", q))
+            rd(R_DSCOUNT, q); `CHECK(q == 192, ("DSCOUNT %0d", q))
             rd(R_DSCTRL, q);  `CHECK(q === (d24 ? 32'h3 : 32'h1), ("DSCTRL %h (not done yet)", q))
             rd(R_RXCRC, q);   `CHECK(q === crc32(a), ("stream CRC %h, expected %h", q, crc32(a)))
             rd(R_STATUS, q);  `CHECK((q & W1C_ALL & ~(32'(1) << S_XFER)) == 0, ("stream errors %h", q))

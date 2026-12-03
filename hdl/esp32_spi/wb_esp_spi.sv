@@ -106,7 +106,7 @@
  *                          [1] DEPTH24  RGB888 (1) or RGB565 (0) pixels
  *                          [8] DONE     RO: all 320 rows seen
  *                          Any write restarts it at row 0.
- *   0x44 ESP_DSCOUNT   RO  [11:0] 64x64 RGB888 words sent to the CNN (3072 per image)
+ *   0x44 ESP_DSCOUNT   RO  [13:0] 128x128 RGB888 words sent to the CNN (12288 per image)
  *   0x48 ESP_RXPIX32   RO  as ESP_RXDATA32, with the bytes of each half swapped:
  *                          two RGB565 pixels (sent high byte first), first in [15:0]
  *   0x4C ESP_RXPIX888  RO  six bytes (two RGB888 pixels, R G B) converted to two
@@ -124,7 +124,7 @@
  *
  * Hardware CRC and downscale (v2.0): every payload byte that enters the RX
  * FIFO also goes through a CRC-32 and, when ESP_DSCTRL.EN is set, through
- * esp_downscale, which writes the 64x64 CNN input straight into the CNN
+ * esp_downscale, which writes the 128x128 CNN input straight into the CNN
  * (o_ds_we / o_ds_word, one word at a time in ascending order).  Software then
  * only copies the pixels out of the FIFO for the LCD.
  *
@@ -309,7 +309,7 @@ module wb_esp_spi #(
     // CRC-32 and downscaler
     logic [31:0] rx_crc;			// running, not inverted
     logic        ds_start, ds_en, ds_depth24, ds_done;
-    logic [11:0] ds_count;
+    logic [13:0] ds_count;
 
     // interrupts
     logic        rx_irq;
@@ -528,7 +528,7 @@ module wb_esp_spi #(
                                 REG_LASTLEN:  o_wb_data <= last_len;
                                 REG_RXCRC:    o_wb_data <= ~rx_crc;
                                 REG_DSCTRL:   o_wb_data <= {23'h0, ds_done, 6'h0, ds_depth24, ds_en};
-                                REG_DSCOUNT:  o_wb_data <= {20'h0, ds_count};
+                                REG_DSCOUNT:  o_wb_data <= {18'h0, ds_count};
                                 default:      o_wb_data <= 32'h0;
                             endcase
                         end
@@ -746,7 +746,7 @@ module wb_esp_spi #(
     end
 
     //--------------------------------------------------------------------------
-    // Downscaler: payload bytes -> 64x64 RGB888 CNN input
+    // Downscaler: payload bytes -> 128x128 RGB888 CNN input
     //--------------------------------------------------------------------------
     esp_downscale u_ds (
         .i_clk     (i_clk),

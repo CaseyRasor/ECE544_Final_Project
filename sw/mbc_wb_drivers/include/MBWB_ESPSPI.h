@@ -295,12 +295,12 @@ u32 MBWB_ESPSPI_getCrc(void);
  * @brief Start (or stop) the hardware image downscaler (v2.0).
  *
  * With @p Enable, the next 320x320 image's payload bytes (RGB565, or RGB888
- * with @p Depth24) are box-averaged to 64x64 RGB888 and written straight
- * into the CNN's input memory, 3072 words in order.  Restarts at row 0.
+ * with @p Depth24) are box-averaged to 128x128 RGB888 and written straight
+ * into the CNN's input memory, 12288 words in order.  Restarts at row 0.
  */
 void MBWB_ESPSPI_downscaleStart(bool Enable, bool Depth24);
 
-/** @brief CNN input words the downscaler has written since its start (3072 = done). */
+/** @brief CNN input words the downscaler has written since its start (12288 = done). */
 u32 MBWB_ESPSPI_getDownscaleCount(void);
 
 /**

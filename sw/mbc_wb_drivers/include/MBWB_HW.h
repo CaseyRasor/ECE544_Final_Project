@@ -297,7 +297,7 @@ extern "C" {
 #define MBWB_ESPSPI_DSCTRL_EN_MASK      0x00000001U  // process the payload bytes
 #define MBWB_ESPSPI_DSCTRL_DEPTH24_MASK 0x00000002U  // RGB888 (else RGB565)
 #define MBWB_ESPSPI_DSCTRL_DONE_MASK    0x00000100U  // RO: all 320 rows seen
-#define MBWB_ESPSPI_DSCOUNT_MASK        0x00000FFFU  // CNN words written (3072 per image)
+#define MBWB_ESPSPI_DSCOUNT_MASK        0x00003FFFU  // CNN words written (12288 per image)
 #define MBWB_ESPSPI_ID_VALUE            0x45535049U  // "ESPI"
 
 /* -------------------------------------------------------------------------- */

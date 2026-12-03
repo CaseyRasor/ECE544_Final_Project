@@ -30,8 +30,8 @@ module tb_wb_cnn_cdc;
 
     localparam string FIX = "../../Verilog-MobileNet/build/fixtures/";
     reg [31:0] constants [0:54897];
-    reg [31:0] image [0:3071];
-    reg [7:0] golden [0:200000];
+    reg [31:0] image [0:12287];
+    reg [7:0] golden [0:461059];
     reg [7:0] expect_scores [0:3];
     integer checked=0, frame=0, accesses=0, cycles_total=0;
     string path;
@@ -69,7 +69,7 @@ module tb_wb_cnn_cdc;
         $readmemh({FIX,"constants.mem"},constants);
         repeat(10) @(negedge clk); reset=0;
         repeat(10) @(negedge clk);
-        transfer(0,0,0,q); if(q!==32'h434e4e33) $fatal(1,"ID %h",q);
+        transfer(0,0,0,q); if(q!==32'h434e4e34) $fatal(1,"ID %h",q);
         wr(48,0); wr(52,0); transfer(0,28,0,q); if(q!=7) $fatal(1,"ROM write protection %0d",q); wr(16,3);
         wr(48,0);
         for(integer i=0;i<4096;i=i+1) begin
@@ -82,9 +82,9 @@ module tb_wb_cnn_cdc;
             $readmemh({FIX,$sformatf("golden_%0d.mem",frame)},golden);
             $readmemh({FIX,$sformatf("scores_%0d.mem",frame)},expect_scores);
             checked=0;
-            if(frame==0) for(integer i=0;i<3072;i=i+1) wr(4096+i*4,image[i]);
+            if(frame==0) for(integer i=0;i<12288;i=i+1) wr(4096+i*4,image[i]);
             else begin
-                for(integer i=0;i<3072;i=i+2) begin
+                for(integer i=0;i<12288;i=i+2) begin
                     @(negedge clk); px_we=1; px_word=image[i];
                     @(negedge clk); px_word=image[i+1];
                     @(negedge clk); px_we=0;
@@ -108,6 +108,7 @@ module tb_wb_cnn_cdc;
                 if($signed(q)!=$signed(expect_scores[i])) $fatal(1,"frame %0d score %0d",frame,i);
             end
             transfer(0,24,0,q);
+            if(checked != 461060) $fatal(1,"traced %0d bytes, expected 461060",checked);
             $display("FRAME %0d PASS: %0d tensor bytes match, %0d CNN cycles",frame,checked,q);
             wr(16,3);
             repeat(4) @(negedge clk);

@@ -6,7 +6,7 @@
  * (sw/apps/test_mbwb_cnn_freertos.c), with a per-case console report added.
  *
  * Sequence:
- *   1. Check the CNN ID register (0x434E4E33, "CNN3").
+ *   1. Check the CNN ID register (0x434E4E34, "CNN4").
  *   2. Read the whole weight/bias ROM back through MMIO and check its CRC32.
  *   3. Run the five fixture images in polling mode, then again in interrupt
  *      mode (INTC input 6, level-high), and compare the four int8 scores,
@@ -22,7 +22,7 @@
  *
  * LCD (ST7796S, landscape 480 x 320, the orientation the ESP+LCD app uses):
  *     y  0.. 63           status: "Classifying..." / "Classified as <class>", "in <t> ms"
- *     x 112..367, y 64..  the 64x64 input image, scaled 4x to 256 x 256
+ *     x 112..367, y 64..  the 128x128 input image, scaled 2x to 256 x 256
  *     x   0..111          mode and image number
  *     x 368..479          the four scores and PASS / FAIL
  * "Classifying..." is held for LCD_PREVIEW_MS before the CNN starts so it can
@@ -43,8 +43,7 @@
 #include "xstatus.h"
 #include "cnn_test_images.h"
 
-#define CNN_ID_VALUE        0x434E4E33U
-#define CNN_EXPECTED_CYCLES 420695U	/* per image (8-lane core, cnn_core.sv) */
+#define CNN_EXPECTED_CYCLES 1678363U	/* per image (8-lane core, cnn_core.sv) */
 #define CNN_CLOCK_HZ        150000000U	/* CNN clock (clk_out4, wb_cnn_cdc) */
 
 #define LCD_PREVIEW_MS      1000U	/* "Classifying..." hold before START */
@@ -52,8 +51,8 @@
 #define LCD_ROTATION        MBWB_LCD_ROTATION_LANDSCAPE_FLIPPED	/* as test_mbwb_espspi_lcd.c */
 #define LCD_W               480
 #define LCD_H               320
-#define LCD_IMG_SCALE       4U		/* 64 x 64 -> 256 x 256 */
-#define LCD_IMG_SIZE        (64U * LCD_IMG_SCALE)
+#define LCD_IMG_SCALE       2U		/* 128 x 128 -> 256 x 256 */
+#define LCD_IMG_SIZE        (CNN_INPUT_WIDTH * LCD_IMG_SCALE)
 #define LCD_STATUS_H        64		/* two scale-2 text lines */
 #define LCD_IMG_X           ((LCD_W - (s32)LCD_IMG_SIZE) / 2)	/* 112 */
 #define LCD_IMG_Y           LCD_STATUS_H
@@ -129,15 +128,15 @@ static void lcd_status(const char *line1, const char *line2, u16 fg)
     lcd_box(0, LCD_STATUS_H / 2, LCD_W, LCD_STATUS_H / 2, line2, fg, LCD_BG, 2U);
 }
 
-/* Draw a 64x64 RGB888 image scaled LCD_IMG_SCALE x as one window. */
+/* Draw a 128x128 RGB888 image scaled LCD_IMG_SCALE x as one window. */
 static void lcd_image(const u8 *rgb)
 {
     static u16 line[LCD_IMG_SIZE];
     MBWB_LCD_setWindow((u32)LCD_IMG_X, (u32)LCD_IMG_Y,
                        (u32)LCD_IMG_X + LCD_IMG_SIZE - 1U, (u32)LCD_IMG_Y + LCD_IMG_SIZE - 1U);
-    for (u32 y = 0; y < 64U; y++) {
-        for (u32 x = 0; x < 64U; x++) {
-            const u8 *p = &rgb[(y * 64U + x) * 3U];
+    for (u32 y = 0; y < CNN_INPUT_WIDTH; y++) {
+        for (u32 x = 0; x < CNN_INPUT_WIDTH; x++) {
+            const u8 *p = &rgb[(y * CNN_INPUT_WIDTH + x) * 3U];
             u16 c = (u16)(((p[0] >> 3) << 11) | ((p[1] >> 2) << 5) | (p[2] >> 3));
             for (u32 k = 0; k < LCD_IMG_SCALE; k++) line[x * LCD_IMG_SCALE + k] = c;
         }

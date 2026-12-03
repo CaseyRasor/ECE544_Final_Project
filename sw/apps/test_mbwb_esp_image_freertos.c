@@ -39,7 +39,7 @@
  *                                  (RGB888: words = pixels converted by the
  *                                  hardware, ESP_RXPIX888; needs SW7/SW8 down)
  *   SW3  CRC 4 bytes per step  up: one byte per step
- *   SW4  fast downscale        up: per-pixel version (array update per pixel)
+ *   SW4  RGB565 expansion LUT up: expand channels with shifts
  *   SW5  caches on             up: I- and D-cache off (very slow, DDR2 code)
  *   SW6  quad SPI              up: single-line SPI (the ESP32 decides from
  *                                  STATUS_QUAD; it needs the IO2/IO3 wires)
@@ -64,13 +64,12 @@
  * LCD.  Flow control is automatic either way: when this task falls behind, the
  * link RX FIFO fills and the ESP32 waits for RX_FREE.
  *
- * CNN input: while the rows stream past, every 5x5 block of the 320x320
- * image is averaged into one pixel of a 64x64 RGB888 image (320 / 64 = 5).
- * Each finished 64-pixel row (every 5th image row) is written into the CNN
+ * CNN input: the 320x320 image is area-filtered to 128x128 RGB888
+ * while the rows stream past.
+ * Each finished 128-pixel row is written into the CNN
  * immediately, so the CNN is fully loaded when the last image row has been
  * drawn and START follows at once.  The CNN itself needs the whole image
- * before it can start.  (Box average; the model was trained on PIL-bilinear
- * resizes, so this is a choice to revisit.)
+ * before it can start. The RGB565 path matches the model training filter.
  *
  * While the CNN runs, the CPU draws the image (frame buffer) or
  * "Classifying..." (streaming) and prints the receive report, so that work
@@ -126,9 +125,8 @@
 #define IMG_W               320U
 #define IMG_H               320U
 #define IMG_ROW_BYTES       (IMG_W * 3U)                    /* maximum: RGB888 */
-#define CNN_W               64U
-#define CNN_BLOCK           (IMG_W / CNN_W)                 /* 5 */
-#define CNN_ID_VALUE        0x434E4E33U                     /* "CNN3" */
+#define CNN_W               CNN_INPUT_WIDTH
+#define AREA_GROUP          5U
 
 /* Portrait: the landscape-flipped picture the other apps use, turned 90
  * degrees clockwise (each rotation step turns it 90 degrees clockwise).  If
@@ -223,8 +221,8 @@ static bool caches_on;                                   /* set by caches_enable
 static void caches_enable(void);
 static void caches_disable(void);
 static u8   exp5[32], exp6[64];                          /* 5/6-bit -> 8-bit */
-static u16  acc_r[CNN_W], acc_g[CNN_W], acc_b[CNN_W];   /* 5x5 sums, <= 6375 */
-static u8   cnn_img[CNN_INPUT_BYTES];                    /* 64 x 64 x RGB888 */
+static u16  acc_r[CNN_W], acc_g[CNN_W], acc_b[CNN_W];   /* weighted sums, <= 6375 */
+static u8   cnn_img[CNN_INPUT_BYTES];                    /* 128 x 128 x RGB888 */
 
 /* ---------------- small string helpers (avoid pulling in snprintf) ---------------- */
 
@@ -459,8 +457,8 @@ static void sseg_ms10(MBWB_SSEG_banks_t bank, u32 ms10)
  *   crc   CRC-32 of each row
  *   swap  byte pairs -> RGB565 pixels
  *   lcd   pixel writes to the LCD FIFO (stalls when the LCD's SPI can't keep up)
- *   down  5x5 block sums for the CNN input
- *   load  writing each finished 64-pixel CNN row into the CNN (every 5th row)
+ *   down  area-filter sums for the CNN input
+ *   load  writing each completed 128-pixel CNN row into the CNN
  */
 typedef struct { u32 wait, fifo, crc, swap, lcd, down, load; } RxTiming;
 static RxTiming rx_t;
@@ -582,86 +580,59 @@ static bool cnn_init(void)
     return true;
 }
 
-/* Every 5th image row completes a CNN row: average the 5x5 sums into it. */
-static void downscale_finish(u32 row)
+/* 320 to 128 uses two output bins per five source samples. The center
+ * sample contributes once to each bin, and other samples count twice. */
+static void downscale_column(u32 column, u32 phase, u8 *out, u32 r, u32 g, u32 b)
 {
-    if ((row % CNN_BLOCK) == CNN_BLOCK - 1U) {
-        u8 *out = &cnn_img[(row / CNN_BLOCK) * CNN_W * 3U];
-        const u32 n = CNN_BLOCK * CNN_BLOCK, half = n / 2U;
-        for (u32 bx = 0; bx < CNN_W; bx++) {
-            *out++ = (u8)((acc_r[bx] + half) / n);
-            *out++ = (u8)((acc_g[bx] + half) / n);
-            *out++ = (u8)((acc_b[bx] + half) / n);
-            acc_r[bx] = acc_g[bx] = acc_b[bx] = 0U;
-        }
+    const u32 weight = phase == 2U ? 1U : 2U;
+    u32 sum_r = (phase == 0U ? 0U : acc_r[column]) + weight * r;
+    u32 sum_g = (phase == 0U ? 0U : acc_g[column]) + weight * g;
+    u32 sum_b = (phase == 0U ? 0U : acc_b[column]) + weight * b;
+    if (out) {
+        out[column * 3U]      = (u8)((sum_r + 12U) / 25U);
+        out[column * 3U + 1U] = (u8)((sum_g + 12U) / 25U);
+        out[column * 3U + 2U] = (u8)((sum_b + 12U) / 25U);
     }
+    acc_r[column] = (u16)(phase == 2U ? r : sum_r);
+    acc_g[column] = (u16)(phase == 2U ? g : sum_g);
+    acc_b[column] = (u16)(phase == 2U ? b : sum_b);
 }
 
-/*
- * Add one image row to the 5x5 block sums; emit a CNN row every 5th image row.
- * RGB888 rows are summed from the raw received bytes (full precision); only the
- * LCD copy is quantized.  RGB565 rows expand 5/6-bit channels to 8 bits
- * (exp5/exp6: the same values as (v << 3) | (v >> 2) and (v << 2) | (v >> 4)).
- * Each block's 5 pixels are summed in registers, then added to the arrays once.
- */
-static void downscale_row(u32 row, u32 depth, const u16 *row565)
+static void downscale_row(u32 row, u32 depth, const u16 *row565, bool fast)
 {
-    if (depth == 24U) {
-        const u8 *p = row_bytes;
-        for (u32 bx = 0; bx < CNN_W; bx++, p += 3U * CNN_BLOCK) {
-            u32 r = 0, g = 0, b = 0;
-            for (u32 k = 0; k < 3U * CNN_BLOCK; k += 3U) {
-                r += p[k]; g += p[k + 1U]; b += p[k + 2U];
+    const u32 phase = row % AREA_GROUP;
+    const u32 output_row = 2U * (row / AREA_GROUP) + (phase == 4U);
+    u8 *out = (phase == 2U || phase == 4U) ? &cnn_img[output_row * CNN_W * 3U] : NULL;
+
+    for (u32 x = 0; x < IMG_W; x += AREA_GROUP) {
+        u32 rgb[3][AREA_GROUP];
+        for (u32 k = 0; k < AREA_GROUP; k++) {
+            if (depth == 24U) {
+                const u8 *p = &row_bytes[3U * (x + k)];
+                rgb[0][k] = p[0]; rgb[1][k] = p[1]; rgb[2][k] = p[2];
+            } else {
+                u32 p = row565[x + k];
+                u32 r = p >> 11, g = (p >> 5) & 63U, b = p & 31U;
+                rgb[0][k] = fast ? exp5[r] : (r << 3) | (r >> 2);
+                rgb[1][k] = fast ? exp6[g] : (g << 2) | (g >> 4);
+                rgb[2][k] = fast ? exp5[b] : (b << 3) | (b >> 2);
             }
-            acc_r[bx] += (u16)r; acc_g[bx] += (u16)g; acc_b[bx] += (u16)b;
         }
-    } else {
-        const u16 *p = row565;
-        for (u32 bx = 0; bx < CNN_W; bx++, p += CNN_BLOCK) {
-            u32 r = 0, g = 0, b = 0;
-            for (u32 k = 0; k < CNN_BLOCK; k++) {
-                u32 px = p[k];
-                r += exp5[px >> 11]; g += exp6[(px >> 5) & 0x3FU]; b += exp5[px & 0x1FU];
-            }
-            acc_r[bx] += (u16)r; acc_g[bx] += (u16)g; acc_b[bx] += (u16)b;
+        u32 column = 2U * (x / AREA_GROUP);
+        for (u32 half = 0; half < 2U; half++) {
+            u32 first = half == 0U ? 0U : 3U;
+            u32 sums[3];
+            for (u32 c = 0; c < 3U; c++)
+                sums[c] = 2U * (rgb[c][first] + rgb[c][first + 1U]) + rgb[c][2];
+            downscale_column(column + half, phase, out, sums[0], sums[1], sums[2]);
         }
     }
-    downscale_finish(row);
 }
 
-/* The original per-pixel version (SW4 up): same result, one array update and
- * one channel expansion per pixel. */
-static void downscale_row_slow(u32 row, u32 depth, const u16 *row565)
-{
-    u32 bx = 0, sub = 0;
-
-    for (u32 x = 0; x < IMG_W; x++) {
-        if (depth == 24U) {
-            acc_r[bx] += row_bytes[3U * x];
-            acc_g[bx] += row_bytes[3U * x + 1U];
-            acc_b[bx] += row_bytes[3U * x + 2U];
-        } else {
-            u32 p  = row565[x];
-            u32 r5 = p >> 11, g6 = (p >> 5) & 0x3FU, b5 = p & 0x1FU;
-            acc_r[bx] += (u16)((r5 << 3) | (r5 >> 2));
-            acc_g[bx] += (u16)((g6 << 2) | (g6 >> 4));
-            acc_b[bx] += (u16)((b5 << 3) | (b5 >> 2));
-        }
-        if (++sub == CNN_BLOCK) { sub = 0; bx++; }
-    }
-    downscale_finish(row);
-}
-
-/*
- * Write CNN input row `by` (64 pixels x RGB = 48 words) into the CNN's image
- * RAM.  wb_cnn only accepts START after 12,288 bytes were written as full
- * words in ascending order from offset 0, which is exactly what rows 0..63 in
- * order give.  (An ABORT before the first row resets that count, see
- * receive_image.)
- */
+/* Write one completed row to the CNN input RAM in ascending word order. */
 static void cnn_load_row(u32 by)
 {
-    const u32 words = CNN_W * 3U / 4U;                       /* 48 */
+    const u32 words = CNN_W * 3U / 4U;
     const u8 *src = &cnn_img[by * CNN_W * 3U];
     u32 off = CNN_IMAGE + by * CNN_W * 3U;
 
@@ -843,14 +814,13 @@ static void receive_image(u32 index, u32 label, u32 depth)
             rx_t.swap += tc - tb;
             rx_t.lcd  += td - tc;
         }
-        /* SW8 up: software downscale.  Every 5th image row completes a CNN
+        /* SW8 up: software downscale.  Source row phases 2 and 4 complete a CNN
          * row: send it to the CNN now, while the rest is still arriving. */
-        if (!hw_down) {
-            if (mode.down_fast) downscale_row(row, depth, row565);
-            else                downscale_row_slow(row, depth, row565);
-        }
+        if (!hw_down) downscale_row(row, depth, row565, mode.down_fast);
         u32 te = stopwatch_now();
-        if (!hw_down && cnn_ok && (row % CNN_BLOCK) == CNN_BLOCK - 1U) cnn_load_row(row / CNN_BLOCK);
+        u32 phase = row % AREA_GROUP;
+        if (!hw_down && cnn_ok && (phase == 2U || phase == 4U))
+            cnn_load_row(2U * (row / AREA_GROUP) + (phase == 4U));
         u32 tf = stopwatch_now();
         rx_t.crc  += tb - ta;
         rx_t.down += te - td;

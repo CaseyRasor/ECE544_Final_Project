@@ -1,35 +1,8 @@
-/**
- * @file	esp_downscale.sv
- * @brief	320x320 -> 64x64 box-average downscaler for the ESP32 image stream
- *
- * @date	02-Dec-2026
- * @version	1.0
- *
- * @detail
- * Watches the image bytes as they enter the SPI link's RX FIFO and produces
- * the CNN input directly: every 5x5 block of the 320x320 image becomes one
- * RGB888 pixel of a 64x64 image, written out as 32-bit words (first byte in
- * [7:0]) in ascending order, 3072 words per image.  The result is bit-exact
- * with the MicroBlaze version (downscale_row() in
- * sw/apps/test_mbwb_esp_image_freertos.c):
- *
- *   RGB565 input  (2 bytes per pixel, high byte first): channels expanded to
- *                 8 bits as (v << 3) | (v >> 2) and (g << 2) | (g >> 4)
- *   RGB888 input  (3 bytes per pixel, R G B)
- *   output        (sum of 25 values + 12) / 25 per channel
- *
- * Restart with i_start (one cycle) before the image's first byte.  After
- * 320 rows further bytes are ignored and o_done is set.
- *
- * Resources: the 64 per-column block sums (3 x 13 bits) are a distributed
- * (LUT) RAM; no block RAM.  The divide by 25 is a multiply by 5243 and a
- * shift by 17 (exact for sums up to 6375).
- *
- * Rate: one image byte every >= 4 clocks.  Bytes arrive every 10 clocks or
- * more (quad SPI at 20 MHz).  A block of 5 pixels finishes every >= 40
- * clocks; its output takes 3 clocks.
- */
- // SPDX-License-Identifier: MIT
+// Streaming 320x320 to 128x128 area resize, with RGB565/RGB888 unpacking.
+// Overlap weights use half-pixel units on both axes and round once by /25.
+// The 128 RGB accumulators use distributed RAM. Output bytes are packed RGB
+// in ascending order, first byte in bits [7:0]. No input frame buffer is needed.
+// SPDX-License-Identifier: MIT
 
 `default_nettype wire
 
@@ -46,14 +19,9 @@ module esp_downscale (
 
     output logic        o_we,		// one 32-bit CNN input word
     output logic [31:0] o_word,
-    output logic [11:0] o_count,	// words written since i_start (0..3072)
+    output logic [13:0] o_count,	// words written since i_start (0..12288)
     output logic        o_done		// all 320 rows seen
 );
-
-    localparam int IMG_W = 320;
-    localparam int IMG_H = 320;
-    localparam int BLK   = 5;
-    localparam int OUT_W = IMG_W / BLK;		// 64
 
     //--------------------------------------------------------------------------
     // 1. bytes -> pixels (8-bit channels)
@@ -102,94 +70,70 @@ module esp_downscale (
         end
     end
 
-    //--------------------------------------------------------------------------
-    // 2. pixels -> 5-pixel block sums (registers), position counters
-    //--------------------------------------------------------------------------
-    logic [2:0]  sub;			// pixel within the block, 0..4
-    logic [5:0]  bx;			// block column, 0..63
-    logic [2:0]  ysub;			// row within the block row, 0..4
-    logic [8:0]  y;				// image row, 0..319
-    logic [10:0] sr, sg, sb;	// sums of up to 5 pixels (<= 1275)
-
-    logic        blk_valid;
-    logic [10:0] blk_r, blk_g, blk_b;
-    logic [5:0]  blk_bx;
-    logic        blk_first;		// first row of a block row: replace, not add
-    logic        blk_last;		// last row of a block row: output
-
+    // Each five source pixels produce two horizontal sums with weights
+    // (2,2,1) and (1,2,2). The center pixel belongs to both output columns.
+    logic [2:0] x_phase, y_phase, h_phase;
+    logic [6:0] column, h_column;
+    logic [8:0] row;
+    logic h_valid;
+    logic [10:0] h_acc[3], h_sum[3];
+    wire [7:0] pixel[3] = '{px_r, px_g, px_b};
     always_ff @(posedge i_clk) begin
-        blk_valid <= 1'b0;
+        h_valid <= 1'b0;
         if (i_rst || i_start) begin
-            sub    <= '0;
-            bx     <= '0;
-            ysub   <= '0;
-            y      <= '0;
-            sr     <= '0;
-            sg     <= '0;
-            sb     <= '0;
-            o_done <= 1'b0;
-        end
-        else if (px_valid) begin
-            if (sub == 3'(BLK - 1)) begin
-                blk_valid <= 1'b1;
-                blk_r     <= sr + 11'(px_r);
-                blk_g     <= sg + 11'(px_g);
-                blk_b     <= sb + 11'(px_b);
-                blk_bx    <= bx;
-                blk_first <= (ysub == 3'd0);
-                blk_last  <= (ysub == 3'(BLK - 1));
-                sr        <= '0;
-                sg        <= '0;
-                sb        <= '0;
-                sub       <= '0;
-                if (bx == 6'(OUT_W - 1)) begin
-                    bx   <= '0;
-                    ysub <= (ysub == 3'(BLK - 1)) ? 3'd0 : ysub + 3'd1;
-                    if (y == 9'(IMG_H - 1))
-                        o_done <= 1'b1;
-                    y    <= y + 9'd1;
+            x_phase <= 0;
+            y_phase <= 0;
+            column <= 0;
+            row <= 0;
+            o_done <= 0;
+            for (int channel = 0; channel < 3; channel++) h_acc[channel] <= 0;
+        end else if (px_valid) begin
+            if (x_phase == 2 || x_phase == 4) begin
+                h_valid <= 1'b1;
+                h_column <= column;
+                h_phase <= y_phase;
+                column <= column + 1'b1;
+                for (int channel = 0; channel < 3; channel++) begin
+                    h_sum[channel] <= h_acc[channel] + (x_phase == 2 ? 11'(pixel[channel]) : 11'({pixel[channel], 1'b0}));
+                    h_acc[channel] <= x_phase == 2 ? 11'(pixel[channel]) : 11'd0;
                 end
-                else
-                    bx <= bx + 6'd1;
+            end else begin
+                for (int channel = 0; channel < 3; channel++)
+                    h_acc[channel] <= h_acc[channel] + 11'({pixel[channel], 1'b0});
             end
-            else begin
-                sr  <= sr + 11'(px_r);
-                sg  <= sg + 11'(px_g);
-                sb  <= sb + 11'(px_b);
-                sub <= sub + 3'd1;
+            x_phase <= x_phase == 4 ? 3'd0 : x_phase + 1'b1;
+            if (x_phase == 4 && column == 127) begin
+                y_phase <= y_phase == 4 ? 3'd0 : y_phase + 1'b1;
+                row <= row + 1'b1;
+                if (row == 319) o_done <= 1'b1;
             end
         end
     end
 
-    //--------------------------------------------------------------------------
-    // 3. column sums over 5 rows (distributed RAM, read-modify-write)
-    //--------------------------------------------------------------------------
-    (* ram_style = "distributed" *) logic [38:0] col_sum [0:OUT_W-1];	// {r, g, b} x 13 bits
-
-    logic [38:0] col_q;
-    logic [12:0] tot_r, tot_g, tot_b;
-    logic        tot_valid;
-    logic [12:0] fin_r, fin_g, fin_b;
-
-    assign col_q = col_sum[blk_bx];
-    assign tot_r = (blk_first ? 13'd0 : col_q[38:26]) + 13'(blk_r);
-    assign tot_g = (blk_first ? 13'd0 : col_q[25:13]) + 13'(blk_g);
-    assign tot_b = (blk_first ? 13'd0 : col_q[12:0])  + 13'(blk_b);
-
-    always_ff @(posedge i_clk) begin
-        if (blk_valid)
-            col_sum[blk_bx] <= {tot_r, tot_g, tot_b};
+    // The same weights apply vertically. Row phase 2 both finishes the
+    // first output row and seeds the next. Each incoming row is processed
+    // in order, so a single distributed RAM holds the column accumulators.
+    (* ram_style = "distributed" *) logic [38:0] col_sum [0:127];
+    wire [38:0] previous_sum = col_sum[h_column];
+    logic [38:0] next_sum;
+    wire [12:0] total[3];
+    for (genvar channel = 0; channel < 3; channel++) begin : accumulate
+        assign total[channel] = (h_phase == 0 ? 13'd0 : previous_sum[channel*13 +: 13]) +
+            (h_phase == 2 ? 13'(h_sum[channel]) : 13'({h_sum[channel], 1'b0}));
+        assign next_sum[channel*13 +: 13] = h_phase == 2 ? 13'(h_sum[channel]) : total[channel];
     end
-
+    logic tot_valid;
+    logic [12:0] fin_r, fin_g, fin_b;
     always_ff @(posedge i_clk) begin
         tot_valid <= 1'b0;
-        if (i_rst || i_start)
-            tot_valid <= 1'b0;
-        else if (blk_valid && blk_last) begin
-            tot_valid <= 1'b1;
-            fin_r     <= tot_r + 13'd12;
-            fin_g     <= tot_g + 13'd12;
-            fin_b     <= tot_b + 13'd12;
+        if (!i_rst && !i_start && h_valid) begin
+            col_sum[h_column] <= next_sum;
+            if (h_phase == 2 || h_phase == 4) begin
+                tot_valid <= 1'b1;
+                fin_r <= total[0] + 13'd12;
+                fin_g <= total[1] + 13'd12;
+                fin_b <= total[2] + 13'd12;
+            end
         end
     end
 
@@ -237,7 +181,7 @@ module esp_downscale (
                 if (pack_idx == 2'd3) begin
                     o_word   <= {out_sh[7:0], pack};
                     o_we     <= 1'b1;
-                    o_count  <= o_count + 12'd1;
+                    o_count  <= o_count + 14'd1;
                     pack_idx <= 2'd0;
                 end
                 else begin
