@@ -1,3 +1,6 @@
 [submodule "Verilog-MobileNet"]
 	path = Verilog-MobileNet
 	url = https://github.com/jvandag/Verilog-MobileNet
+[submodule "ESP32-image-uploader"]
+	path = PlatformIO/ESP32-image-uploader
+	url = https://github.com/jvandag/ESP32-image-uploader

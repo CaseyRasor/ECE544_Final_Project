@@ -1,2 +1,0 @@
-# Bash scripts must keep Unix line endings, including in Windows checkouts.
-*.sh text eol=lf
