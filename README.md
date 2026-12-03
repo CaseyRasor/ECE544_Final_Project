@@ -154,11 +154,16 @@ A batch build copies the project source files to a clean directory and writes
 chosen output directory. Use the 128×128 handoff for the current firmware.
 
 ```text
-vivado -mode batch -source scripts/build_fpga.tcl -tclargs /path/to/ip_repo build/fpga128 /path/to/board_repo
+vivado -mode batch -source scripts/build_fpga.tcl -tclargs /path/to/ip_repo build/fpga128/impl /path/to/board_repo
 ```
 
 Omit the last argument if Vivado already has the board files. On Windows,
 use a workspace path without spaces for Vivado's child runs.
+
+The `ddr2_test` Vitis launcher programs the bitstream from the default
+`build/fpga128/impl` output directory. Rebuild the MicroBlaze application
+before launching. At startup, the serial console should show
+`CNN         ID 0x434E4E34 ok`.
 
 #### CNN clock (150 MHz)
 `clk_wiz_0` is instantiated in `hdl/mbc_wb_nexys4DDR.sv`, not in the block design, so no block-design change is needed:
