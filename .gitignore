@@ -30,6 +30,7 @@ webtalk*
 *.pb
 xsim.dir/
 .rigel_lopper/
+build/*
 
 # ---- Vitis: workspace metadata and generated platform ------------------------
 # Workspace state (recreated when the folder is opened as a Vitis workspace).
