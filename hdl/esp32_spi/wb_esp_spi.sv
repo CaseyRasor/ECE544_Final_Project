@@ -2,8 +2,8 @@
  * @file	wb_esp_spi.sv
  * @brief	Wishbone SPI-slave peripheral for an ESP32 Wi-Fi co-processor link
  *
- * @date	02-Dec-2026
- * @version	2.1
+ * @date	03-Dec-2026
+ * @version	2.2
  *
  * @detail
  * The ESP32 is the SPI master (mode 0, MSB first) and the FPGA is the slave.
@@ -101,11 +101,22 @@
  *   0x3C ESP_RXCRC     RW  CRC-32 (zlib, final inversion applied) of every
  *                          payload byte stored in the RX FIFO since the last
  *                          write to this register (any value restarts it)
- *   0x40 ESP_DSCTRL    RW  image downscaler (esp_downscale.sv):
- *                          [0] EN       process the payload bytes
- *                          [1] DEPTH24  RGB888 (1) or RGB565 (0) pixels
- *                          [8] DONE     RO: all 320 rows seen
- *                          Any write restarts it at row 0.
+ *   0x40 ESP_DSCTRL    RW  image downscaler (esp_downscale.sv) and JPEG decoder:
+ *                          [0] EN       downscale the image bytes into the CNN
+ *                          [1] DEPTH24  RGB888 (1) or RGB565 (0) pixels (ignored
+ *                                       with JPEG: decoded pixels are RGB565)
+ *                          [2] JPEG     the RX FIFO holds a JPEG: hardware moves
+ *                                       ESP_JPEGLEN bytes from it into the decoder
+ *                                       (v2.2, JPEG builds only)
+ *                          [3] PIXOUT   with JPEG: decoded RGB565 bytes also go to
+ *                                       the pixel FIFO, read like RX data (below)
+ *                          [8] DONE     RO: all 320 rows seen by the downscaler
+ *                          [9] JPEG_DONE  RO: every decoded row sent on
+ *                          [10] JPEG_ERROR RO: the decoder produced a pixel outside
+ *                                       the image or out of order (bad JPEG)
+ *                          [11] JPEG_AVAIL RO: this build has the JPEG decoder
+ *                          Any write restarts the downscaler at row 0 and, with
+ *                          JPEG set, restarts the decoder.
  *   0x44 ESP_DSCOUNT   RO  [13:0] 128x128 RGB888 words sent to the CNN (12288 per image)
  *   0x48 ESP_RXPIX32   RO  as ESP_RXDATA32, with the bytes of each half swapped:
  *                          two RGB565 pixels (sent high byte first), first in [15:0]
@@ -113,6 +124,25 @@
  *                          RGB565 pixels, first in [15:0] (top 5/6/5 bits of R/G/B).
  *                          Only read when ESP_LEVEL shows >= 6 bytes; otherwise
  *                          returns 0, removes nothing, and sets UNDERRUN.
+ *   0x50 ESP_JPEGLEN   RW  [23:0] JPEG file length in bytes: with DSCTRL.JPEG,
+ *                          exactly this many RX FIFO bytes go to the decoder
+ *                          (write it before DSCTRL)
+ *   0x54 ESP_JPEGCNT   RO  [23:0] JPEG bytes given to the decoder so far
+ *   0x58 ESP_JPEGSIZE  RO  [15:0] width, [31:16] height from the JPEG header
+ *                          (0 until the decoder has read it)
+ *
+ * JPEG mode (v2.2): software reads the image header from the RX FIFO as usual,
+ * then writes ESP_JPEGLEN and DSCTRL (JPEG = 1).  From then on the hardware,
+ * not the CPU, empties the RX FIFO: the next ESP_JPEGLEN bytes go to jpeg_rx
+ * (hdl/jpeg), so the link runs at full speed and RX_FREE / CRC / OVERRUN work
+ * as for any payload.  Decoded pixels come out as the bytes of a raw RGB565
+ * image and go to the downscaler (EN) and/or, with PIXOUT, a 2 KB pixel FIFO.
+ * While DSCTRL.JPEG is set, ESP_LEVEL[15:0], ESP_RXDATA / RXDATA32 / RXPIX32,
+ * STATUS.RX_AVAIL / RX_FULL and the RX interrupt refer to that pixel FIFO (so
+ * the raw RGB565 display code reads decoded pixels unchanged); the SPI header's
+ * RX_FREE and RX_EMPTY still describe the RX FIFO.  Clear DSCTRL.JPEG (write
+ * DSCTRL) once ESP_JPEGCNT = ESP_JPEGLEN and JPEG_DONE are seen, to read the
+ * RX FIFO again.
  *
  * Bus notes (same as wb_esp):
  *   - The request is captured on the one-cycle STB, and only one transaction
@@ -137,7 +167,9 @@
 
 module wb_esp_spi #(
     parameter int RX_LG = 12,		// RX FIFO depth = 2**RX_LG bytes (4096), max 15
-    parameter int TX_LG = 10		// TX FIFO depth = 2**TX_LG bytes (1024), max 15
+    parameter int TX_LG = 10,		// TX FIFO depth = 2**TX_LG bytes (1024), max 15
+    parameter bit JPEG  = 1,		// include the JPEG decoder (hdl/jpeg/jpeg_rx.sv)
+    parameter int PIX_LG = 11		// JPEG pixel FIFO depth = 2**PIX_LG bytes (2048)
 ) (
     input  logic        i_clk,
     input  logic        i_reset,
@@ -195,6 +227,9 @@ module wb_esp_spi #(
     localparam logic [13:0] REG_DSCOUNT   = 14'h0011;
     localparam logic [13:0] REG_RXPIX32   = 14'h0012;
     localparam logic [13:0] REG_RXPIX888  = 14'h0013;
+    localparam logic [13:0] REG_JPEGLEN   = 14'h0014;
+    localparam logic [13:0] REG_JPEGCNT   = 14'h0015;
+    localparam logic [13:0] REG_JPEGSIZE  = 14'h0016;
 
     localparam logic [31:0] ESP_ID_VALUE  = 32'h4553_5049;	// "ESPI"
 
@@ -310,6 +345,31 @@ module wb_esp_spi #(
     logic [31:0] rx_crc;			// running, not inverted
     logic        ds_start, ds_en, ds_depth24, ds_done;
     logic [13:0] ds_count;
+    logic        ds_valid;			// one byte into the downscaler
+    logic [7:0]  ds_byte;
+
+    // JPEG decoder (v2.2)
+    logic        jp_mode, jp_pixout;		// DSCTRL.JPEG / PIXOUT
+    logic [23:0] jp_len;			// ESP_JPEGLEN
+    logic [23:0] jp_cnt;			// bytes given to the decoder
+    logic        jp_pop;			// RX FIFO read for the decoder
+    logic        jp_fetch;			// that read's byte is on rx_dout
+    logic        jp_hold_valid;
+    logic [7:0]  jp_hold;
+    logic        jp_in_ready;
+    logic        jo_valid, jo_ready;		// decoded RGB565 bytes
+    logic [7:0]  jo_byte;
+    logic        jp_done, jp_error;
+    logic [15:0] jp_width, jp_height;
+
+    // the FIFO the CPU reads: RX FIFO, or the pixel FIFO in JPEG mode
+    logic        cpu_rd;
+    logic [7:0]  cpu_dout;
+    logic [16:0] cpu_level;
+    logic        cpu_empty, cpu_full;
+    logic        pix_wr, pix_rd, pix_full, pix_empty;
+    logic [7:0]  pix_dout;
+    logic [PIX_LG:0] pix_level;
 
     // interrupts
     logic        rx_irq;
@@ -328,11 +388,19 @@ module wb_esp_spi #(
     assign tx_wr  = (wpend_cnt != 0) && !tx_full;
     assign tx_din = wpend_word[7:0];
 
-    assign rx_rd  = (pop_left != 0);	// count is guaranteed: only this logic pops
+    // CPU reads: the RX FIFO, or in JPEG mode the decoded-pixel FIFO (the
+    // mode cannot change while a read is in flight: DSCTRL waits for !bus_busy)
+    assign cpu_rd    = (pop_left != 0);	// count is guaranteed: only this logic pops
+    assign rx_rd     = jp_mode ? jp_pop : cpu_rd;
+    assign pix_rd    = jp_mode && cpu_rd;
+    assign cpu_dout  = jp_mode ? pix_dout : rx_dout;
+    assign cpu_level = jp_mode ? 17'(pix_level) : 17'(rx_level);
+    assign cpu_empty = jp_mode ? pix_empty : rx_empty;
+    assign cpu_full  = jp_mode ? pix_full : rx_full;
 
     always_comb begin
         rd_word_next = rd_word;
-        rd_word_next[8*cap_idx +: 8] = rx_dout;
+        rd_word_next[8*cap_idx +: 8] = cpu_dout;
     end
 
     // Bus word for the read registers.  RXPIX888: bytes R0 G0 B0 R1 G1 B1 in
@@ -384,13 +452,16 @@ module wb_esp_spi #(
             ds_start         <= 1'b0;
             ds_en            <= 1'b0;
             ds_depth24       <= 1'b0;
+            jp_mode          <= 1'b0;
+            jp_pixout        <= 1'b0;
+            jp_len           <= '0;
         end
         else begin
             o_wb_ack  <= 1'b0;
             rx_flush  <= 1'b0;
             tx_flush  <= 1'b0;
             ds_start  <= 1'b0;
-            cap_valid <= rx_rd;
+            cap_valid <= cpu_rd;
 
             // CRC over every byte stored in the RX FIFO (a restart below wins)
             if (rx_wr)
@@ -405,7 +476,7 @@ module wb_esp_spi #(
             end
 
             // ---- read sequencer: pop, then capture one cycle later ----
-            if (rx_rd)
+            if (cpu_rd)
                 pop_left <= pop_left - 3'd1;
 
             if (cap_valid) begin
@@ -457,8 +528,11 @@ module wb_esp_spi #(
                                 REG_DSCTRL: begin
                                     ds_en      <= i_wb_data[0];
                                     ds_depth24 <= i_wb_data[1];
+                                    jp_mode    <= JPEG && i_wb_data[2];
+                                    jp_pixout  <= JPEG && i_wb_data[3];
                                     ds_start   <= 1'b1;
                                 end
+                                REG_JPEGLEN:  jp_len    <= i_wb_data[23:0];
                                 default: ;	// read-only or unmapped - ignore
                             endcase
                         end
@@ -469,7 +543,7 @@ module wb_esp_spi #(
                     rd_888  <= (local_word_addr == REG_RXPIX888);
                     case (local_word_addr)
                         REG_RXDATA: begin
-                            if (rx_empty) begin
+                            if (cpu_empty) begin
                                 o_wb_ack  <= 1'b1;
                                 o_wb_data <= 32'h8000_0000;
                             end
@@ -481,7 +555,7 @@ module wb_esp_spi #(
                             end
                         end
                         REG_RXDATA32, REG_RXPIX32: begin
-                            if (rx_level < 4) begin
+                            if (cpu_level < 4) begin
                                 o_wb_ack     <= 1'b1;
                                 o_wb_data    <= 32'h0;
                                 err_underrun <= 1'b1;
@@ -494,7 +568,7 @@ module wb_esp_spi #(
                             end
                         end
                         REG_RXPIX888: begin
-                            if (rx_level < 6) begin
+                            if (cpu_level < 6) begin
                                 o_wb_ack     <= 1'b1;
                                 o_wb_data    <= 32'h0;
                                 err_underrun <= 1'b1;
@@ -516,9 +590,9 @@ module wb_esp_spi #(
                                                             err_underrun, err_frag, err_overrun,
                                                             6'h0, tx_irq, rx_irq,
                                                             o_irq, 1'b0, ESP_ATTN, spi_cs_active,
-                                                            tx_full, (tx_avail == 0), rx_full, !rx_empty};
+                                                            tx_full, (tx_avail == 0), cpu_full, !cpu_empty};
                                 REG_USER:     o_wb_data <= {16'h0, user_reg};
-                                REG_LEVEL:    o_wb_data <= {tx_avail[15:0], 16'(rx_level)};
+                                REG_LEVEL:    o_wb_data <= {tx_avail[15:0], cpu_level[15:0]};
                                 REG_RXTHRESH: o_wb_data <= {16'h0, rx_thresh};
                                 REG_MAILBOX:  o_wb_data <= mailbox;
                                 REG_TXTHRESH: o_wb_data <= {16'h0, tx_thresh};
@@ -527,7 +601,11 @@ module wb_esp_spi #(
                                 REG_FIFOSZ:   o_wb_data <= {16'(TX_DEPTH), 16'(RX_DEPTH)};
                                 REG_LASTLEN:  o_wb_data <= last_len;
                                 REG_RXCRC:    o_wb_data <= ~rx_crc;
-                                REG_DSCTRL:   o_wb_data <= {23'h0, ds_done, 6'h0, ds_depth24, ds_en};
+                                REG_DSCTRL:   o_wb_data <= {20'h0, JPEG, jp_error, jp_done, ds_done,
+                                                            4'h0, jp_pixout, jp_mode, ds_depth24, ds_en};
+                                REG_JPEGLEN:  o_wb_data <= {8'h0, jp_len};
+                                REG_JPEGCNT:  o_wb_data <= {8'h0, jp_cnt};
+                                REG_JPEGSIZE: o_wb_data <= {jp_height, jp_width};
                                 REG_DSCOUNT:  o_wb_data <= {18'h0, ds_count};
                                 default:      o_wb_data <= 32'h0;
                             endcase
@@ -748,19 +826,122 @@ module wb_esp_spi #(
     //--------------------------------------------------------------------------
     // Downscaler: payload bytes -> 128x128 RGB888 CNN input
     //--------------------------------------------------------------------------
+    // raw images: the payload bytes as they enter the RX FIFO; JPEG: the
+    // decoded RGB565 bytes (at most one per clock, which esp_downscale takes)
+    assign ds_valid = jp_mode ? (jo_valid && jo_ready) : rx_wr;
+    assign ds_byte  = jp_mode ? jo_byte : spi_rx_byte;
+
     esp_downscale u_ds (
         .i_clk     (i_clk),
         .i_rst     (i_reset),
         .i_start   (ds_start),
         .i_enable  (ds_en),
-        .i_depth24 (ds_depth24),
-        .i_valid   (rx_wr),
-        .i_byte    (spi_rx_byte),
+        .i_depth24 (ds_depth24 && !jp_mode),
+        .i_valid   (ds_valid),
+        .i_byte    (ds_byte),
         .o_we      (o_ds_we),
         .o_word    (o_ds_word),
         .o_count   (ds_count),
         .o_done    (ds_done)
     );
+
+    //--------------------------------------------------------------------------
+    // JPEG decoder (v2.2): RX FIFO -> jpeg_rx -> downscaler and/or pixel FIFO
+    //--------------------------------------------------------------------------
+    generate
+    if (JPEG) begin : g_jpeg
+        // RX FIFO -> one-byte holding register -> decoder.  One FIFO read at
+        // a time (about one byte per 3 clocks, 33 MB/s at 100 MHz), and
+        // never past the JPEG's length, so bytes after it stay in the FIFO.
+        // Not in the ds_start cycle: jp_mode is already 1 then, but ds_start
+        // clears jp_fetch/jp_cnt below, so a byte popped in that cycle would
+        // be lost (it was: the first JPEG byte, whenever file bytes were
+        // already waiting in the RX FIFO when the CPU started JPEG mode).
+        assign jp_pop = jp_mode && !ds_start && !rx_empty && !jp_fetch && !jp_hold_valid &&
+                        (jp_cnt != jp_len);
+
+        always_ff @(posedge i_clk) begin
+            if (i_reset || ds_start || rx_flush) begin
+                jp_fetch      <= 1'b0;
+                jp_hold_valid <= 1'b0;
+                jp_hold       <= '0;
+                jp_cnt        <= '0;
+            end
+            else begin
+                jp_fetch <= jp_pop;
+                if (jp_fetch) begin
+                    jp_hold       <= rx_dout;
+                    jp_hold_valid <= 1'b1;
+                end
+                else if (jp_hold_valid && jp_in_ready) begin
+                    jp_hold_valid <= 1'b0;
+                    jp_cnt        <= jp_cnt + 24'd1;
+                end
+            end
+        end
+
+        // decoded bytes: the downscaler never stalls; the pixel FIFO may
+        assign jo_ready = !jp_pixout || !pix_full;
+        assign pix_wr   = jp_mode && jp_pixout && jo_valid && !pix_full;
+
+        jpeg_rx #(
+            .MAXW                 (320),
+            .NSTRIPS              (2),
+            .SUPPORT_WRITABLE_DHT (1)
+        ) u_jpeg (
+            .i_clk    (i_clk),
+            .i_rst    (i_reset),
+            .i_start  (ds_start && jp_mode),
+            .i_valid  (jp_hold_valid),
+            .o_ready  (jp_in_ready),
+            .i_byte   (jp_hold),
+            .i_last   (jp_cnt == jp_len - 24'd1),
+            .o_valid  (jo_valid),
+            .i_ready  (jo_ready),
+            .o_byte   (jo_byte),
+            .o_done   (jp_done),
+            .o_error  (jp_error),
+            .o_width  (jp_width),
+            .o_height (jp_height)
+        );
+
+        lcd_fifo #(
+            .W  (8),
+            .LG (PIX_LG)
+        ) u_pix_fifo (
+            .i_clk   (i_clk),
+            .i_rst   (i_reset),
+            .i_clr   (rx_flush || (ds_start && jp_mode)),
+            .i_wr    (pix_wr),
+            .i_din   (jo_byte),
+            .i_rd    (pix_rd),
+            .o_dout  (pix_dout),
+            .o_full  (pix_full),
+            .o_empty (pix_empty),
+            .o_level (pix_level)
+        );
+    end
+    else begin : g_no_jpeg
+        assign jp_pop        = 1'b0;
+        assign jp_fetch      = 1'b0;
+        assign jp_hold_valid = 1'b0;
+        assign jp_hold       = '0;
+        assign jp_cnt        = '0;
+        assign jp_in_ready   = 1'b0;
+        assign jo_valid      = 1'b0;
+        assign jo_ready      = 1'b0;
+        assign jo_byte       = '0;
+        assign jp_done       = 1'b0;
+        assign jp_error      = 1'b0;
+        assign jp_width      = '0;
+        assign jp_height     = '0;
+        assign pix_wr        = 1'b0;
+        assign pix_dout      = '0;
+        assign pix_full      = 1'b0;
+        assign pix_empty     = 1'b1;
+        assign pix_level     = '0;
+    end
+    endgenerate
 
     //--------------------------------------------------------------------------
     // Attention output
@@ -775,7 +956,7 @@ module wb_esp_spi #(
     //--------------------------------------------------------------------------
     // Interrupt
     //--------------------------------------------------------------------------
-    assign rx_irq = !rx_empty && (32'(rx_level) >= 32'(rx_thresh));
+    assign rx_irq = !cpu_empty && (32'(cpu_level) >= 32'(rx_thresh));
     assign tx_irq = (32'(tx_avail) <= 32'(tx_thresh));
     assign o_irq  = (ctrl_rx_irq_en   && rx_irq)    ||
                     (ctrl_tx_irq_en   && tx_irq)    ||
