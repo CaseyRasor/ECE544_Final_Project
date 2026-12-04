@@ -27,7 +27,7 @@
           "plDevice": "Auto Detect",
           "psDevice": "Auto Detect"
         },
-        "bitstreamFile": "${workspaceFolder}\\build\\fpga128\\impl\\mbc_wb_nexys4DDR_128.bit",
+        "bitstreamFile": "${workspaceFolder}\\ddr2_test\\_ide\\bitstream\\mbc_wb_nexys4DDR.bit",
         "downloadElf": [
           {
             "core": "microblaze_0",

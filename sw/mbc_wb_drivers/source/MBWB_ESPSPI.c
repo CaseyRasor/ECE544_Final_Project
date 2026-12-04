@@ -637,6 +637,42 @@ u32 MBWB_ESPSPI_getDownscaleCount(void)
     return ESPSPI_readReg(MBWB_ESPSPI_DSCOUNT_REG) & MBWB_ESPSPI_DSCOUNT_MASK;
 }
 
+/***** Hardware JPEG decoder (wb_esp_spi v2.2) *****/
+bool MBWB_ESPSPI_jpegAvailable(void)
+{
+    return (ESPSPI_readReg(MBWB_ESPSPI_DSCTRL_REG) & MBWB_ESPSPI_DSCTRL_JAVAIL_MASK) != 0U;
+}
+
+void MBWB_ESPSPI_jpegStart(u32 Length, bool Downscale, bool PixOut)
+{
+    /* Length first: the DSCTRL write starts the decoder. */
+    ESPSPI_writeReg(MBWB_ESPSPI_JPEGLEN_REG, Length & MBWB_ESPSPI_JPEGLEN_MASK);
+    ESPSPI_writeReg(MBWB_ESPSPI_DSCTRL_REG,
+                    MBWB_ESPSPI_DSCTRL_JPEG_MASK |
+                    (Downscale ? MBWB_ESPSPI_DSCTRL_EN_MASK : 0U) |
+                    (PixOut ? MBWB_ESPSPI_DSCTRL_PIXOUT_MASK : 0U));
+}
+
+void MBWB_ESPSPI_jpegStop(void)
+{
+    ESPSPI_writeReg(MBWB_ESPSPI_DSCTRL_REG, 0U);
+}
+
+u32 MBWB_ESPSPI_jpegCount(void)
+{
+    return ESPSPI_readReg(MBWB_ESPSPI_JPEGCNT_REG) & MBWB_ESPSPI_JPEGLEN_MASK;
+}
+
+u32 MBWB_ESPSPI_getDownscaleControl(void)
+{
+    return ESPSPI_readReg(MBWB_ESPSPI_DSCTRL_REG);
+}
+
+u32 MBWB_ESPSPI_jpegSize(void)
+{
+    return ESPSPI_readReg(MBWB_ESPSPI_JPEGSIZE_REG);
+}
+
 /***** MBWB_ESPSPI_readExact() - Wait for Length bytes or an idle timeout. *****/
 u32 MBWB_ESPSPI_readExact(u8 *Buffer, u32 Length, u32 TimeoutUs)
 {

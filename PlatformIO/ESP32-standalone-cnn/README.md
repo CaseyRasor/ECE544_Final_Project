@@ -8,7 +8,7 @@ like-for-like software baseline for the hardware CNN accelerator.
 | Network | int8 MobileNetV1-0.25, 128x128 RGB -> bird/cat/dog/horse (Verilog-MobileNet 9a02349, `mobilenet025-animals128-seed7`, 13.3 M MACs) | **the same `model.tflite`** (SHA-256 checked against the manifest and the RTL profile) |
 | CNN arithmetic | RTL, verified bit-exact against the TFLite int8 interpreter | TensorFlow Lite Micro: same int8 layers and weights; requantization rounding differs slightly (see below) |
 | Input | 320x320 upload, area filter 5 -> 2 (weights 2,2,1 / 1,2,2, `(sum+12)/25`) to 128x128, pixel LUT in hardware | the same filter in C, **bit-identical** CNN input (CRC-checked on 112 images), same LUT |
-| Compute | 8-lane CNN accelerator at 150 MHz (MicroBlaze for the rest) | Xtensa LX7 at 240 MHz, ESP-NN int8 vector kernels (or plain C) |
+| Compute | 8-lane CNN accelerator at 150 MHz (MicroBlaze for the rest) | 2x Xtensa LX7 at 240 MHz, ESP-NN int8 vector kernels on both cores (or plain C) |
 | Image path | browser -> ESP32 (Wi-Fi) -> FPGA (SPI) | browser -> ESP32 (Wi-Fi) |
 
 **Accuracy: the same.** On 112 images (the 8 demo photos, 12 variants of each:

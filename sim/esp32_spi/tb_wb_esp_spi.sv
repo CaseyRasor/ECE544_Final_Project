@@ -19,6 +19,13 @@
  * IO1/MISO), the hardware CRC-32, ESP_RXPIX32, and the downscaler's CNN words
  * for one block row of RGB565 and RGB888 against a model of the MicroBlaze
  * code.  tb_esp_downscale.sv checks whole images.
+ *
+ * v2.2 test (18): JPEG mode with a real 320x320 JPEG (jpeg_test.hex, from
+ * make_jpeg_vectors.py): pass 1 decodes into the downscaler and checks all
+ * 12288 CNN words against ds_model() of the reference RGB565 image
+ * (jpeg_test_565.hex), the CRC, ESP_JPEGCNT / JPEGSIZE, and that bytes after
+ * the JPEG stay in the RX FIFO; pass 2 (PIXOUT) reads the decoded pixels
+ * through ESP_RXPIX32 as the display code does.
  */
 `timescale 1ns/1ps
 `default_nettype wire
@@ -35,7 +42,11 @@ module tb_wb_esp_spi;
                            R_XFERCNT=8'h1C, R_TXDATA=8'h20, R_TXDATA32=8'h24,
                            R_RXDATA=8'h28, R_RXDATA32=8'h2C, R_ID=8'h30, R_FIFOSZ=8'h34,
                            R_LASTLEN=8'h38, R_RXCRC=8'h3C, R_DSCTRL=8'h40, R_DSCOUNT=8'h44,
-                           R_RXPIX32=8'h48, R_RXPIX888=8'h4C;
+                           R_RXPIX32=8'h48, R_RXPIX888=8'h4C, R_JPEGLEN=8'h50,
+                           R_JPEGCNT=8'h54, R_JPEGSIZE=8'h58;
+    // DSCTRL bits
+    localparam logic [31:0] D_EN=32'h1, D_D24=32'h2, D_JPEG=32'h4, D_PIXOUT=32'h8;
+    localparam int D_DONE=8, D_JDONE=9, D_JERR=10, D_JAVAIL=11;
 
     // CTRL bits
     localparam logic [31:0] C_RXIRQ=32'h01, C_TXIRQ=32'h02, C_XFERIRQ=32'h04, C_MBOXIRQ=32'h08,
@@ -699,12 +710,127 @@ module tb_wb_esp_spi;
             for (int i = 0; i < 192 && i < ds_got.size(); i++)
                 `CHECK(ds_got[i] === exp_w[i], ("downscale word %0d = %h, expected %h", i, ds_got[i], exp_w[i]))
             rd(R_DSCOUNT, q); `CHECK(q == 192, ("DSCOUNT %0d", q))
-            rd(R_DSCTRL, q);  `CHECK(q === (d24 ? 32'h3 : 32'h1), ("DSCTRL %h (not done yet)", q))
+            rd(R_DSCTRL, q);  `CHECK((q & 32'h7FF) === (d24 ? 32'h3 : 32'h1), ("DSCTRL %h (not done yet)", q))
             rd(R_RXCRC, q);   `CHECK(q === crc32(a), ("stream CRC %h, expected %h", q, crc32(a)))
             rd(R_STATUS, q);  `CHECK((q & W1C_ALL & ~(32'(1) << S_XFER)) == 0, ("stream errors %h", q))
             wr(R_STATUS, W1C_ALL);
             wr(R_DSCTRL, 0);
             $display("[%0t] 17. downscaler RGB%0d block row done", $time, d24 ? 888 : 565);
+        end
+        `CHECK(contention == 0, ("IO1 driven by both ends for %0d cycles", contention))
+
+        // ===== 18. JPEG mode (v2.2): pass 1 -> CNN words, pass 2 -> CPU pixels =====
+        begin
+            logic [7:0]  jpg [$], img [$], hdr [$], tail [$], none_q [$], first [$], rest [$];
+            logic [31:0] exp_w [$];
+            logic [7:0]  bv;
+            int fd, n, bad;
+            hp = 25.0; t_css = hp; t_csh = hp;		// 20 MHz
+            fd = $fopen("jpeg_test.hex", "r");
+            `CHECK(fd != 0, ("cannot open jpeg_test.hex (run make_jpeg_vectors.py)"))
+            while ($fscanf(fd, "%h", bv) == 1) jpg.push_back(bv);
+            $fclose(fd);
+            fd = $fopen("jpeg_test_565.hex", "r");
+            while ($fscanf(fd, "%h", bv) == 1) img.push_back(bv);
+            $fclose(fd);
+            `CHECK(img.size() == 204800, ("jpeg_test_565.hex: %0d bytes", img.size()))
+            ds_model(img, 0, exp_w);
+            for (int i = 0; i < jpg.size(); i++)
+                if (i < 32) first.push_back(jpg[i]); else rest.push_back(jpg[i]);
+            rd(R_DSCTRL, q);  `CHECK(q[D_JAVAIL], ("JPEG_AVAIL not set"))
+
+            // pass 1: a 4-byte stand-in header, the JPEG, then 4 bytes of the next message.
+            // Like the real ESP32, the first file bytes arrive with the header, so
+            // they wait in the RX FIFO when JPEG mode starts (a byte was lost there).
+            hdr  = '{8'h4A, 8'h50, 8'h47, 8'h31};
+            tail = '{8'hC0, 8'hFF, 8'hEE, 8'h01};
+            ds_got.delete();
+            spi_quad_write({hdr, first});
+            rd(R_RXDATA32, q); `CHECK(q === 32'h3147_504A, ("header word %h", q))
+            wr(R_RXCRC, 0);
+            wr(R_JPEGLEN, jpg.size());
+            wr(R_DSCTRL, D_EN | D_JPEG);
+            begin
+                int sent = 32;
+                logic [7:0] all [$];
+                hdr_t hh;
+                all = {jpg, tail};
+                while (sent < all.size()) begin
+                    int chunk;
+                    esp_poll(hh);
+                    chunk = (hh.rx_free < all.size() - sent) ? hh.rx_free : all.size() - sent;
+                    if (chunk >= 16 || chunk == all.size() - sent) begin
+                        spi_quad_write(all[sent : sent + chunk - 1]);
+                        sent += chunk;
+                    end
+                end
+            end
+            n = 0;
+            do begin rd(R_DSCTRL, q); n++; end while (!(q[D_JDONE] && q[D_DONE]) && n < 200000);
+            `CHECK(q[D_JDONE] && q[D_DONE] && !q[D_JERR], ("JPEG pass 1 DSCTRL %h", q))
+            repeat (20) @(posedge clk);
+            `CHECK(ds_got.size() == 12288, ("JPEG: %0d CNN words, expected 12288", ds_got.size()))
+            bad = 0;
+            for (int i = 0; i < 12288 && i < ds_got.size(); i++)
+                if (ds_got[i] !== exp_w[i]) begin
+                    if (bad < 5) $error("JPEG CNN word %0d = %h, expected %h", i, ds_got[i], exp_w[i]);
+                    bad++;
+                end
+            errors += bad;
+            rd(R_JPEGCNT, q);  `CHECK(q == jpg.size(), ("JPEGCNT %0d, expected %0d", q, jpg.size()))
+            rd(R_JPEGSIZE, q); `CHECK(q === {16'd320, 16'd320}, ("JPEGSIZE %h", q))
+            // the CRC restarted after the first 32 file bytes were already stored
+            rd(R_RXCRC, q);    `CHECK(q === crc32({rest, tail}), ("JPEG CRC %h, expected %h", q, crc32({rest, tail})))
+            rd(R_LEVEL, q);    `CHECK(q[15:0] == 0, ("pixel FIFO level %0d in pass 1", q[15:0]))
+            rd(R_STATUS, q);   `CHECK((q & W1C_ALL & ~(32'(1) << S_XFER)) == 0, ("JPEG errors %h", q))
+            wr(R_STATUS, W1C_ALL);
+            wr(R_DSCTRL, 0);					// back to the RX FIFO
+            rd(R_LEVEL, q);    `CHECK(q[15:0] == 4, ("RX level after JPEG %0d, expected 4", q[15:0]))
+            rd(R_RXDATA32, q); `CHECK(q === 32'h01EE_FFC0, ("bytes after the JPEG %h", q))
+            $display("[%0t] 18. JPEG pass 1 (%0d bytes -> CNN): done, %0d word errors", $time, jpg.size(), bad);
+
+            // pass 2: decoded pixels to the CPU through RXPIX32 (again with the
+            // first file bytes already waiting when JPEG mode starts)
+            spi_quad_write(first);
+            wr(R_JPEGLEN, jpg.size());
+            wr(R_DSCTRL, D_JPEG | D_PIXOUT);
+            bad = 0;
+            fork
+                begin
+                    int sent = 32;
+                    hdr_t hh;
+                    while (sent < jpg.size()) begin
+                        int chunk;
+                        esp_poll(hh);
+                        chunk = (hh.rx_free < jpg.size() - sent) ? hh.rx_free : jpg.size() - sent;
+                        if (chunk >= 16 || chunk == jpg.size() - sent) begin
+                            spi_quad_write(jpg[sent : sent + chunk - 1]);
+                            sent += chunk;
+                        end
+                    end
+                end
+                begin
+                    int got = 0;
+                    logic [31:0] qq;
+                    while (got < 204800) begin
+                        rd(R_LEVEL, qq);
+                        if (qq[15:0] >= 4) begin
+                            rd(R_RXPIX32, qq);
+                            if (qq !== {img[got + 2], img[got + 3], img[got], img[got + 1]}) begin
+                                if (bad < 5) $error("JPEG pixel pair at byte %0d = %h", got, qq);
+                                bad++;
+                            end
+                            got += 4;
+                        end
+                    end
+                end
+            join
+            errors += bad;
+            rd(R_DSCTRL, q);   `CHECK(q[D_JDONE] && !q[D_JERR], ("JPEG pass 2 DSCTRL %h", q))
+            rd(R_STATUS, q);   `CHECK((q & W1C_ALL & ~(32'(1) << S_XFER)) == 0, ("JPEG pass 2 errors %h", q))
+            wr(R_STATUS, W1C_ALL);
+            wr(R_DSCTRL, 0);
+            $display("[%0t] 18. JPEG pass 2 (pixels -> CPU): done, %0d pixel-pair errors", $time, bad);
         end
         `CHECK(contention == 0, ("IO1 driven by both ends for %0d cycles", contention))
 
@@ -714,7 +840,7 @@ module tb_wb_esp_spi;
     end
 
     initial begin
-        #50ms;
+        #200ms;
         $error("timeout");
         $finish;
     end

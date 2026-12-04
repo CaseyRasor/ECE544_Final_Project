@@ -2,7 +2,7 @@
   // This component owns the editing workflow and HTTP lifecycle. image.js owns
   // the pixel math, while the ESP32 owns SPI delivery and receipt verification.
   import { onMount } from 'svelte';
-  import { MAX_FILE_BYTES, cropRectangle, prepareImage, validateDimensions } from './image.js';
+  import { DEFAULT_QUALITY, FORMATS, MAX_FILE_BYTES, cropRectangle, prepareImage, validateDimensions } from './image.js';
 
   // These IDs are protocol values, not UI positions. Keep them synchronized
   // with the FPGA's class_names array even if the labels are reordered later.
@@ -13,7 +13,14 @@
   // width/height/side are ORIGINAL pixels. Slider x/y are percentages, not
   // pixels; cropRectangle translates them into legal top-left coordinates.
   let width = $state(0), height = $state(0), side = $state(320);
-  let x = $state(50), y = $state(50), depth = $state(16), animal = $state(1);
+  let x = $state(50), y = $state(50), animal = $state(1);
+  // Upload format (a FORMATS key) and JPEG quality. JPEG is the default; if the
+  // FPGA reports no JPEG decoder, the page falls back to raw 16-bit unless the
+  // user has already picked a format themselves.
+  let format = $state('jpeg'), quality = $state(DEFAULT_QUALITY), formatPicked = false;
+  let fpgaJpeg = $state(null);
+  // Timings of the last successful upload, for the report under the message.
+  let timing = $state(null);
   // cropped selects edit vs preview mode; prepared holds {bytes,preview}.
   // loading covers local file decode; busy covers upload plus the SPI receipt.
   let cropped = $state(false), prepared = $state(null), busy = $state(false), loading = $state(false);
@@ -26,11 +33,12 @@
   const crop = $derived(width >= 320 ? cropRectangle(width, height, side, x, y) : null);
 
   $effect(() => {
-    // Once the crop is confirmed, changing the depth regenerates BOTH the raw
-    // upload bytes and the visible preview. There is no server-side conversion.
-    // Leaving preview mode drops prepared data so Submit cannot use an old crop.
+    // Once the crop is confirmed, changing the format or JPEG quality
+    // regenerates BOTH the upload bytes and the visible preview, here on the
+    // phone or computer. There is no server-side conversion. Leaving preview
+    // mode drops prepared data so Submit cannot use an old crop.
     if (cropped && image && crop) {
-      try { prepared = prepareImage(image, crop, depth); }
+      try { prepared = prepareImage(image, crop, format, quality); }
       catch (e) { error = e.message; prepared = null; }
     } else prepared = null;
   });
@@ -44,6 +52,9 @@
       if (!r.ok) throw new Error();
       const status = await r.json();
       device = status.fpgaReady ? 'ESP32 connected · FPGA ready' : 'ESP32 connected · FPGA unavailable';
+      // fpgaJpeg is reported by newer ESP32 firmware (undefined otherwise).
+      if (typeof status.fpgaJpeg === 'boolean') fpgaJpeg = status.fpgaJpeg;
+      if (status.fpgaReady && fpgaJpeg === false && !formatPicked) format = 'raw16';
     }).catch(() => { device = 'Device unavailable · editing works offline'; }).finally(() => clearTimeout(timeout));
     // Cleanup when the component is removed: stop the probe and release the
     // latest blob URL so its underlying file need not remain pinned in memory.
@@ -91,21 +102,36 @@
     } finally { if (token === generation) loading = false; }
   }
 
+  function pickFormat(value) { format = value; formatPicked = true; }
+
+  // ms with one decimal; Mbit/s from bytes and ms.
+  const ms = (t) => `${t.toFixed(1)} ms`;
+  const rate = (bytes, t) => (t > 0 ? `${(bytes * 8 / t / 1000).toFixed(1)} Mbit/s` : '');
+
   function submit() {
     if (!prepared || busy) return;
-    busy = true; error = ''; message = ''; progress = 0;
+    busy = true; error = ''; message = ''; progress = 0; timing = null;
+    const sent = { format, quality, bytes: prepared.bytes.length, encodeMs: prepared.encodeMs };
     const form = new FormData();
-    // Filename is just multipart metadata: the file is raw pixels, not an
-    // image file needing decoding. Let the browser set the multipart boundary;
+    // Filename is just multipart metadata. Raw formats are bare pixels; JPEG
+    // is a complete .jpg file. Let the browser set the multipart boundary;
     // manually setting Content-Type would omit/mismatch that boundary.
-    form.append('image', new Blob([prepared.bytes], { type: 'application/octet-stream' }), 'image.rgb');
+    const jpeg = format === 'jpeg';
+    form.append('image', new Blob([prepared.bytes], { type: jpeg ? 'image/jpeg' : 'application/octet-stream' }), jpeg ? 'image.jpg' : 'image.rgb');
     const request = new XMLHttpRequest();
     // XMLHttpRequest exposes upload progress consistently. This one-shot HTTP
     // request needs no WebSocket session. Metadata stays in URL query params
     // so the ESP32 knows the allocation size at the first upload callback.
-    request.open('POST', `/api/image?depth=${depth}&animal=${animal}`);
+    // depth= is kept for raw formats so older ESP32 firmware still works.
+    const depthArg = jpeg ? '' : `&depth=${FORMATS[format].depth}`;
+    const qualityArg = jpeg ? `&quality=${quality}` : '';
+    request.open('POST', `/api/image?format=${format}&size=${prepared.bytes.length}&animal=${animal}${depthArg}${qualityArg}`);
     request.timeout = 90000;
     // Allow time for Wi-Fi plus the FPGA readiness/transfer/receipt stages.
+    // Time from send() until the browser has handed the whole body to the
+    // network (upload.onload) = this device's transmit time to the ESP32.
+    let start = 0, uploaded = 0;
+    request.upload.onload = () => { uploaded = performance.now(); };
     request.upload.onprogress = (event) => {
       // 100% means the HTTP BODY was sent, not that the FPGA verified delivery.
       // The busy state persists until the final response/error/timeout arrives.
@@ -118,12 +144,15 @@
         // An HTTP response can still represent failure. Only the explicit
         // successful device result reports that the FPGA's count/CRC matched.
         if (request.status !== 200 || !result.ok) throw new Error(result.error || 'The device could not forward the image.');
+        const done = performance.now();
         message = `Image received by the FPGA. All ${result.spiBytes.toLocaleString()} SPI bytes verified by CRC-32.`;
+        timing = { ...sent, uploadMs: (uploaded || done) - start, totalMs: done - start, device: result };
       } catch (e) { error = e.message || 'Unexpected response from the ESP32.'; }
     };
     request.onerror = () => { busy = false; error = 'Connection lost. Reconnect to the ESP32 and try again.'; };
     // Network errors/timeouts are distinct from a well-formed HTTP error JSON.
     request.ontimeout = () => { busy = false; error = 'The device timed out. Check the FPGA and its SPI wiring before retrying.'; };
+    start = performance.now();
     request.send(form);
   }
 </script>
@@ -140,7 +169,7 @@
   <section class="intro">
     <p class="eyebrow">ESP32 ANIMAL CLASSIFIER</p>
     <h1>A photo, ready<br />for the next step.</h1>
-    <p>Choose a bird, cat, dog, or horse. Frame your image, choose its color depth, and send it to your device.</p>
+    <p>Choose a bird, cat, dog, or horse. Frame your image, choose how to send it, and send it to your device.</p>
   </section>
 
   <div class="workspace">
@@ -185,15 +214,27 @@
           <button class="primary" onclick={() => { cropped = true; error = ''; message = ''; }}>Use this crop</button>
         </fieldset>
       {:else if cropped}
-        <!-- A range with min=16, max=24, step=8 has exactly two legal choices.
-             bind:value updates depth, triggering the preparation effect above. -->
+        <!-- Format radio group: values are protocol names (format=...). Any
+             change re-runs the preparation effect above, on this device. -->
         <fieldset disabled={busy || loading}>
-          <legend>Upload color depth</legend>
-          <label for="depth">{depth}-bit <span>{depth === 16 ? 'RGB565' : 'RGB888'}</span></label>
-          <input id="depth" type="range" min="16" max="24" step="8" bind:value={depth} />
-          <div class="range-labels"><span>16-bit · 200 KiB</span><span>24-bit · 300 KiB</span></div>
-          <p class="hint">Resizing and upload color conversion happen on your phone or computer.</p>
-          <p class="protocol-note">The ESP32 forwards the selected color depth over SPI unchanged. For 24-bit images, install the accompanying FPGA receiver update.</p>
+          <legend>Upload format</legend>
+          <div class="choices">
+            {#each Object.entries(FORMATS) as [value, item]}
+              <label class:chosen={format === value}>
+                <input type="radio" name="format" {value} checked={format === value} onchange={() => pickFormat(value)} />{item.label}
+              </label>
+            {/each}
+          </div>
+          {#if format === 'jpeg'}
+            <label for="quality">JPEG quality <span>{quality}</span></label>
+            <input id="quality" type="range" min="10" max="100" step="1" bind:value={quality} />
+            <div class="range-labels"><span>10 · smallest</span><span>100 · sharpest</span></div>
+            <p class="hint">Compressed on your phone or computer as a baseline 4:2:0 JPEG; the FPGA decodes it in hardware. Raise the quality, or send raw pixels, if accuracy suffers.</p>
+            {#if fpgaJpeg === false}<p class="protocol-note">The FPGA reports no JPEG decoder. Load the JPEG-capable bitstream and app, or choose a raw format.</p>{/if}
+          {:else}
+            <p class="hint">Resizing and color conversion happen on your phone or computer. {FORMATS[format].detail}.</p>
+            {#if format === 'raw24'}<p class="protocol-note">The ESP32 forwards 24-bit pixels over SPI unchanged. The FPGA receiver must support RGB888.</p>{/if}
+          {/if}
           <button class="secondary" onclick={() => { cropped = false; message = ''; error = ''; }}>Adjust crop</button>
           <button class="primary" onclick={submit} disabled={!prepared}>Submit image</button>
         </fieldset>
@@ -204,6 +245,22 @@
         {#if busy}<p class="status">{progress < 100 ? `Uploading… ${progress}%` : 'Upload complete. Sending over SPI and checking receipt…'}</p><progress value={progress} max="100" aria-label="Upload progress"></progress>{/if}
         {#if error}<p class="error" role="alert">{error}</p>{/if}
         {#if message}<p class="success">{message}</p>{/if}
+        {#if timing}
+          <!-- Browser-side times are measured here; device times come from the
+               ESP32's reply (it also prints them on its serial port). -->
+          <dl class="timing">
+            <dt>{timing.format === 'jpeg' ? `JPEG q${timing.quality} on this device` : 'Pixels on this device'}</dt>
+            <dd>{ms(timing.encodeMs)} · {(timing.bytes / 1024).toFixed(1)} KiB</dd>
+            <dt>Upload to ESP32</dt>
+            <dd>{ms(timing.uploadMs)} · {rate(timing.bytes, timing.uploadMs)}</dd>
+            {#if timing.device.receiveMs !== undefined}
+              <dt>ESP32 receive</dt><dd>{ms(timing.device.receiveMs)}</dd>
+              <dt>ESP32 → FPGA</dt>
+              <dd>{ms(timing.device.fpgaMs)} · SPI {ms(timing.device.spiMs)}{timing.device.displaySpiMs ? ` + display pass ${ms(timing.device.displaySpiMs)}` : ''}</dd>
+            {/if}
+            <dt>Round trip</dt><dd>{ms(timing.totalMs)}</dd>
+          </dl>
+        {/if}
       </div>
     </section>
 
@@ -213,8 +270,8 @@
       <div class="preview-heading"><h2>{cropped ? 'Ready to send' : 'Find your frame'}</h2><span class="badge">{cropped ? '320 × 320' : '1 : 1 CROP'}</span></div>
       {#if image && crop}
         {#if cropped && prepared}
-          <div class="output"><img src={prepared.preview} alt="Cropped 320 by 320 preview at the selected color depth" /></div>
-          <p class="caption">{depth}-bit upload preview · {(prepared.bytes.length / 1024).toFixed(0)} KiB</p>
+          <div class="output"><img src={prepared.preview} alt="Cropped 320 by 320 preview in the selected upload format" /></div>
+          <p class="caption">{format === 'jpeg' ? `JPEG q${quality} (4:2:0)` : FORMATS[format].label} upload preview · {(prepared.bytes.length / 1024).toFixed(1)} KiB</p>
         {:else}
           <!-- Keep the displayed source aspect ratio and cap its height through
                a proportional max-width. Overlay percentages then stay aligned

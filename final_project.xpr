@@ -98,21 +98,194 @@
         <CompFileExtendedInfo CompFileName="mbc_wb_embsys.bd" FileRelPathName="ip\mbc_wb_embsys_lmb_bram_0\mbc_wb_embsys_lmb_bram_0.xci">
           <Proxy FileSetName="mbc_wb_embsys_lmb_bram_0"/>
         </CompFileExtendedInfo>
+        <CompFileExtendedInfo CompFileName="mbc_wb_embsys.bd" FileRelPathName="ip\mbc_wb_embsys_mem_ic_imp_auto_cc_0\mbc_wb_embsys_mem_ic_imp_auto_cc_0.xci">
+          <Proxy FileSetName="mbc_wb_embsys_mem_ic_imp_auto_cc_0"/>
+        </CompFileExtendedInfo>
+        <CompFileExtendedInfo CompFileName="mbc_wb_embsys.bd" FileRelPathName="ip\mbc_wb_embsys_mem_ic_imp_auto_us_0\mbc_wb_embsys_mem_ic_imp_auto_us_0.xci">
+          <Proxy FileSetName="mbc_wb_embsys_mem_ic_imp_auto_us_0"/>
+        </CompFileExtendedInfo>
+        <CompFileExtendedInfo CompFileName="mbc_wb_embsys.bd" FileRelPathName="ip\mbc_wb_embsys_mem_ic_imp_auto_us_1\mbc_wb_embsys_mem_ic_imp_auto_us_1.xci">
+          <Proxy FileSetName="mbc_wb_embsys_mem_ic_imp_auto_us_1"/>
+        </CompFileExtendedInfo>
+        <CompFileExtendedInfo CompFileName="mbc_wb_embsys.bd" FileRelPathName="ip\mbc_wb_embsys_mem_ic_imp_xbar_0\mbc_wb_embsys_mem_ic_imp_xbar_0.xci">
+          <Proxy FileSetName="mbc_wb_embsys_mem_ic_imp_xbar_0"/>
+        </CompFileExtendedInfo>
         <CompFileExtendedInfo CompFileName="mbc_wb_embsys.bd" FileRelPathName="ip\mbc_wb_embsys_microblaze_0_0\mbc_wb_embsys_microblaze_0_0.xci">
           <Proxy FileSetName="mbc_wb_embsys_microblaze_0_0"/>
         </CompFileExtendedInfo>
         <CompFileExtendedInfo CompFileName="mbc_wb_embsys.bd" FileRelPathName="ip\mbc_wb_embsys_microblaze_0_axi_intc_0\mbc_wb_embsys_microblaze_0_axi_intc_0.xci">
           <Proxy FileSetName="mbc_wb_embsys_microblaze_0_axi_intc_0"/>
         </CompFileExtendedInfo>
-        <CompFileExtendedInfo CompFileName="mbc_wb_embsys.bd" FileRelPathName="ip\mbc_wb_embsys_microblaze_0_axi_periph_0\mbc_wb_embsys_microblaze_0_axi_periph_0.xci">
-          <Proxy FileSetName="mbc_wb_embsys_microblaze_0_axi_periph_0"/>
-        </CompFileExtendedInfo>
         <CompFileExtendedInfo CompFileName="mbc_wb_embsys.bd" FileRelPathName="ip\mbc_wb_embsys_mig_7series_0_0\mbc_wb_embsys_mig_7series_0_0.xci">
           <Proxy FileSetName="mbc_wb_embsys_mig_7series_0_0"/>
+        </CompFileExtendedInfo>
+        <CompFileExtendedInfo CompFileName="mbc_wb_embsys.bd" FileRelPathName="ip\mbc_wb_embsys_periph_ic_imp_xbar_0\mbc_wb_embsys_periph_ic_imp_xbar_0.xci">
+          <Proxy FileSetName="mbc_wb_embsys_periph_ic_imp_xbar_0"/>
         </CompFileExtendedInfo>
         <CompFileExtendedInfo CompFileName="mbc_wb_embsys.bd" FileRelPathName="ip\mbc_wb_embsys_rst_mig_7series_0_81M_0\mbc_wb_embsys_rst_mig_7series_0_81M_0.xci">
           <Proxy FileSetName="mbc_wb_embsys_rst_mig_7series_0_81M_0"/>
         </CompFileExtendedInfo>
+      </File>
+      <File Path="$PPRDIR/hdl/jpeg/core_jpeg/jpeg_bitbuffer.v">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/hdl/jpeg/core_jpeg/jpeg_core.v">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/hdl/jpeg/core_jpeg/jpeg_dht.v">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/hdl/jpeg/core_jpeg/jpeg_dht_std_cx_ac.v">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/hdl/jpeg/core_jpeg/jpeg_dht_std_cx_dc.v">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/hdl/jpeg/core_jpeg/jpeg_dht_std_y_ac.v">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/hdl/jpeg/core_jpeg/jpeg_dht_std_y_dc.v">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/hdl/jpeg/core_jpeg/jpeg_dqt.v">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/hdl/jpeg/core_jpeg/jpeg_idct.v">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/hdl/jpeg/core_jpeg/jpeg_idct_fifo.v">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/hdl/jpeg/core_jpeg/jpeg_idct_ram.v">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/hdl/jpeg/core_jpeg/jpeg_idct_ram_dp.v">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/hdl/jpeg/core_jpeg/jpeg_idct_transpose.v">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/hdl/jpeg/core_jpeg/jpeg_idct_transpose_ram.v">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/hdl/jpeg/core_jpeg/jpeg_idct_x.v">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/hdl/jpeg/core_jpeg/jpeg_idct_y.v">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/hdl/jpeg/core_jpeg/jpeg_input.v">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/hdl/jpeg/core_jpeg/jpeg_mcu_id.v">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/hdl/jpeg/core_jpeg/jpeg_mcu_proc.v">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/hdl/jpeg/core_jpeg/jpeg_output.v">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/hdl/jpeg/core_jpeg/jpeg_output_cx_ram.v">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/hdl/jpeg/core_jpeg/jpeg_output_fifo.v">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/hdl/jpeg/core_jpeg/jpeg_output_y_ram.v">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
       </File>
       <File Path="$PPRDIR/hdl/boardio/rgbPWM.v">
         <FileInfo>
@@ -164,6 +337,20 @@
         </FileInfo>
       </File>
       <File Path="$PPRDIR/hdl/esp32_spi/esp_spi_slave.sv">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/hdl/jpeg/jpeg_raster.sv">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/hdl/jpeg/jpeg_rx.sv">
         <FileInfo>
           <Attr Name="UsedIn" Val="synthesis"/>
           <Attr Name="UsedIn" Val="implementation"/>
@@ -488,15 +675,39 @@
         <Option Name="UseBlackboxStub" Val="1"/>
       </Config>
     </FileSet>
-    <FileSet Name="mbc_wb_embsys_microblaze_0_axi_periph_0" Type="BlockSrcs" RelSrcDir="$PSRCDIR/mbc_wb_embsys_microblaze_0_axi_periph_0" RelGenDir="$PGENDIR/mbc_wb_embsys_microblaze_0_axi_periph_0">
-      <Config>
-        <Option Name="TopModule" Val="mbc_wb_embsys_microblaze_0_axi_periph_0"/>
-        <Option Name="UseBlackboxStub" Val="1"/>
-      </Config>
-    </FileSet>
     <FileSet Name="mbc_wb_embsys_axi_quad_spi_0_0" Type="BlockSrcs" RelSrcDir="$PSRCDIR/mbc_wb_embsys_axi_quad_spi_0_0" RelGenDir="$PGENDIR/mbc_wb_embsys_axi_quad_spi_0_0">
       <Config>
         <Option Name="TopModule" Val="mbc_wb_embsys_axi_quad_spi_0_0"/>
+        <Option Name="UseBlackboxStub" Val="1"/>
+      </Config>
+    </FileSet>
+    <FileSet Name="mbc_wb_embsys_mem_ic_imp_auto_us_0" Type="BlockSrcs" RelSrcDir="$PSRCDIR/mbc_wb_embsys_mem_ic_imp_auto_us_0" RelGenDir="$PGENDIR/mbc_wb_embsys_mem_ic_imp_auto_us_0">
+      <Config>
+        <Option Name="TopModule" Val="mbc_wb_embsys_mem_ic_imp_auto_us_0"/>
+        <Option Name="UseBlackboxStub" Val="1"/>
+      </Config>
+    </FileSet>
+    <FileSet Name="mbc_wb_embsys_mem_ic_imp_auto_us_1" Type="BlockSrcs" RelSrcDir="$PSRCDIR/mbc_wb_embsys_mem_ic_imp_auto_us_1" RelGenDir="$PGENDIR/mbc_wb_embsys_mem_ic_imp_auto_us_1">
+      <Config>
+        <Option Name="TopModule" Val="mbc_wb_embsys_mem_ic_imp_auto_us_1"/>
+        <Option Name="UseBlackboxStub" Val="1"/>
+      </Config>
+    </FileSet>
+    <FileSet Name="mbc_wb_embsys_mem_ic_imp_auto_cc_0" Type="BlockSrcs" RelSrcDir="$PSRCDIR/mbc_wb_embsys_mem_ic_imp_auto_cc_0" RelGenDir="$PGENDIR/mbc_wb_embsys_mem_ic_imp_auto_cc_0">
+      <Config>
+        <Option Name="TopModule" Val="mbc_wb_embsys_mem_ic_imp_auto_cc_0"/>
+        <Option Name="UseBlackboxStub" Val="1"/>
+      </Config>
+    </FileSet>
+    <FileSet Name="mbc_wb_embsys_mem_ic_imp_xbar_0" Type="BlockSrcs" RelSrcDir="$PSRCDIR/mbc_wb_embsys_mem_ic_imp_xbar_0" RelGenDir="$PGENDIR/mbc_wb_embsys_mem_ic_imp_xbar_0">
+      <Config>
+        <Option Name="TopModule" Val="mbc_wb_embsys_mem_ic_imp_xbar_0"/>
+        <Option Name="UseBlackboxStub" Val="1"/>
+      </Config>
+    </FileSet>
+    <FileSet Name="mbc_wb_embsys_periph_ic_imp_xbar_0" Type="BlockSrcs" RelSrcDir="$PSRCDIR/mbc_wb_embsys_periph_ic_imp_xbar_0" RelGenDir="$PGENDIR/mbc_wb_embsys_periph_ic_imp_xbar_0">
+      <Config>
+        <Option Name="TopModule" Val="mbc_wb_embsys_periph_ic_imp_xbar_0"/>
         <Option Name="UseBlackboxStub" Val="1"/>
       </Config>
     </FileSet>
@@ -610,7 +821,7 @@
       <Report Name="ROUTE_DESIGN.REPORT_METHODOLOGY" Enabled="1"/>
       <RQSFiles/>
     </Run>
-    <Run Id="mbc_wb_embsys_microblaze_0_axi_periph_0_synth_1" Type="Ft3:Synth" SrcSet="mbc_wb_embsys_microblaze_0_axi_periph_0" Part="xc7a100tcsg324-1" ConstrsSet="mbc_wb_embsys_microblaze_0_axi_periph_0" Description="Vivado Synthesis Defaults" AutoIncrementalCheckpoint="false" WriteIncrSynthDcp="false" Dir="$PRUNDIR/mbc_wb_embsys_microblaze_0_axi_periph_0_synth_1" IncludeInArchive="true" IsChild="false" AutoIncrementalDir="$PSRCDIR/utils_1/imports/mbc_wb_embsys_microblaze_0_axi_periph_0_synth_1" AutoRQSDir="$PSRCDIR/utils_1/imports/mbc_wb_embsys_microblaze_0_axi_periph_0_synth_1" ParallelReportGen="true">
+    <Run Id="mbc_wb_embsys_axi_quad_spi_0_0_synth_1" Type="Ft3:Synth" SrcSet="mbc_wb_embsys_axi_quad_spi_0_0" Part="xc7a100tcsg324-1" ConstrsSet="mbc_wb_embsys_axi_quad_spi_0_0" Description="Vivado Synthesis Defaults" AutoIncrementalCheckpoint="false" WriteIncrSynthDcp="false" Dir="$PRUNDIR/mbc_wb_embsys_axi_quad_spi_0_0_synth_1" IncludeInArchive="true" IsChild="false" AutoIncrementalDir="$PSRCDIR/utils_1/imports/mbc_wb_embsys_axi_quad_spi_0_0_synth_1" AutoRQSDir="$PSRCDIR/utils_1/imports/mbc_wb_embsys_axi_quad_spi_0_0_synth_1" ParallelReportGen="true">
       <Strategy Version="1" Minor="2">
         <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2026"/>
         <Step Id="synth_design"/>
@@ -620,9 +831,59 @@
       <Report Name="ROUTE_DESIGN.REPORT_METHODOLOGY" Enabled="1"/>
       <RQSFiles/>
     </Run>
-    <Run Id="mbc_wb_embsys_axi_quad_spi_0_0_synth_1" Type="Ft3:Synth" SrcSet="mbc_wb_embsys_axi_quad_spi_0_0" Part="xc7a100tcsg324-1" ConstrsSet="mbc_wb_embsys_axi_quad_spi_0_0" Description="Vivado Synthesis Defaults" AutoIncrementalCheckpoint="false" WriteIncrSynthDcp="false" Dir="$PRUNDIR/mbc_wb_embsys_axi_quad_spi_0_0_synth_1" IncludeInArchive="true" IsChild="false" AutoIncrementalDir="$PSRCDIR/utils_1/imports/mbc_wb_embsys_axi_quad_spi_0_0_synth_1" AutoRQSDir="$PSRCDIR/utils_1/imports/mbc_wb_embsys_axi_quad_spi_0_0_synth_1" ParallelReportGen="true">
+    <Run Id="mbc_wb_embsys_mem_ic_imp_auto_us_0_synth_1" Type="Ft3:Synth" SrcSet="mbc_wb_embsys_mem_ic_imp_auto_us_0" Part="xc7a100tcsg324-1" ConstrsSet="mbc_wb_embsys_mem_ic_imp_auto_us_0" Description="Vivado Synthesis Defaults" AutoIncrementalCheckpoint="false" WriteIncrSynthDcp="false" Dir="$PRUNDIR/mbc_wb_embsys_mem_ic_imp_auto_us_0_synth_1" IncludeInArchive="true" IsChild="false" AutoIncrementalDir="$PSRCDIR/utils_1/imports/mbc_wb_embsys_mem_ic_imp_auto_us_0_synth_1" AutoRQSDir="$PSRCDIR/utils_1/imports/mbc_wb_embsys_mem_ic_imp_auto_us_0_synth_1" ParallelReportGen="true">
       <Strategy Version="1" Minor="2">
-        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2026"/>
+        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2026">
+          <Desc>Vivado Synthesis Defaults</Desc>
+        </StratHandle>
+        <Step Id="synth_design"/>
+      </Strategy>
+      <GeneratedRun Dir="$PRUNDIR" File="gen_run.xml"/>
+      <ReportStrategy Name="Vivado Synthesis Default Reports" Flow="Vivado Synthesis 2026"/>
+      <Report Name="ROUTE_DESIGN.REPORT_METHODOLOGY" Enabled="1"/>
+      <RQSFiles/>
+    </Run>
+    <Run Id="mbc_wb_embsys_mem_ic_imp_auto_us_1_synth_1" Type="Ft3:Synth" SrcSet="mbc_wb_embsys_mem_ic_imp_auto_us_1" Part="xc7a100tcsg324-1" ConstrsSet="mbc_wb_embsys_mem_ic_imp_auto_us_1" Description="Vivado Synthesis Defaults" AutoIncrementalCheckpoint="false" WriteIncrSynthDcp="false" Dir="$PRUNDIR/mbc_wb_embsys_mem_ic_imp_auto_us_1_synth_1" IncludeInArchive="true" IsChild="false" AutoIncrementalDir="$PSRCDIR/utils_1/imports/mbc_wb_embsys_mem_ic_imp_auto_us_1_synth_1" AutoRQSDir="$PSRCDIR/utils_1/imports/mbc_wb_embsys_mem_ic_imp_auto_us_1_synth_1" ParallelReportGen="true">
+      <Strategy Version="1" Minor="2">
+        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2026">
+          <Desc>Vivado Synthesis Defaults</Desc>
+        </StratHandle>
+        <Step Id="synth_design"/>
+      </Strategy>
+      <GeneratedRun Dir="$PRUNDIR" File="gen_run.xml"/>
+      <ReportStrategy Name="Vivado Synthesis Default Reports" Flow="Vivado Synthesis 2026"/>
+      <Report Name="ROUTE_DESIGN.REPORT_METHODOLOGY" Enabled="1"/>
+      <RQSFiles/>
+    </Run>
+    <Run Id="mbc_wb_embsys_mem_ic_imp_auto_cc_0_synth_1" Type="Ft3:Synth" SrcSet="mbc_wb_embsys_mem_ic_imp_auto_cc_0" Part="xc7a100tcsg324-1" ConstrsSet="mbc_wb_embsys_mem_ic_imp_auto_cc_0" Description="Vivado Synthesis Defaults" AutoIncrementalCheckpoint="false" WriteIncrSynthDcp="false" Dir="$PRUNDIR/mbc_wb_embsys_mem_ic_imp_auto_cc_0_synth_1" IncludeInArchive="true" IsChild="false" AutoIncrementalDir="$PSRCDIR/utils_1/imports/mbc_wb_embsys_mem_ic_imp_auto_cc_0_synth_1" AutoRQSDir="$PSRCDIR/utils_1/imports/mbc_wb_embsys_mem_ic_imp_auto_cc_0_synth_1" ParallelReportGen="true">
+      <Strategy Version="1" Minor="2">
+        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2026">
+          <Desc>Vivado Synthesis Defaults</Desc>
+        </StratHandle>
+        <Step Id="synth_design"/>
+      </Strategy>
+      <GeneratedRun Dir="$PRUNDIR" File="gen_run.xml"/>
+      <ReportStrategy Name="Vivado Synthesis Default Reports" Flow="Vivado Synthesis 2026"/>
+      <Report Name="ROUTE_DESIGN.REPORT_METHODOLOGY" Enabled="1"/>
+      <RQSFiles/>
+    </Run>
+    <Run Id="mbc_wb_embsys_mem_ic_imp_xbar_0_synth_1" Type="Ft3:Synth" SrcSet="mbc_wb_embsys_mem_ic_imp_xbar_0" Part="xc7a100tcsg324-1" ConstrsSet="mbc_wb_embsys_mem_ic_imp_xbar_0" Description="Vivado Synthesis Defaults" AutoIncrementalCheckpoint="false" WriteIncrSynthDcp="false" Dir="$PRUNDIR/mbc_wb_embsys_mem_ic_imp_xbar_0_synth_1" IncludeInArchive="true" IsChild="false" AutoIncrementalDir="$PSRCDIR/utils_1/imports/mbc_wb_embsys_mem_ic_imp_xbar_0_synth_1" AutoRQSDir="$PSRCDIR/utils_1/imports/mbc_wb_embsys_mem_ic_imp_xbar_0_synth_1" ParallelReportGen="true">
+      <Strategy Version="1" Minor="2">
+        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2026">
+          <Desc>Vivado Synthesis Defaults</Desc>
+        </StratHandle>
+        <Step Id="synth_design"/>
+      </Strategy>
+      <GeneratedRun Dir="$PRUNDIR" File="gen_run.xml"/>
+      <ReportStrategy Name="Vivado Synthesis Default Reports" Flow="Vivado Synthesis 2026"/>
+      <Report Name="ROUTE_DESIGN.REPORT_METHODOLOGY" Enabled="1"/>
+      <RQSFiles/>
+    </Run>
+    <Run Id="mbc_wb_embsys_periph_ic_imp_xbar_0_synth_1" Type="Ft3:Synth" SrcSet="mbc_wb_embsys_periph_ic_imp_xbar_0" Part="xc7a100tcsg324-1" ConstrsSet="mbc_wb_embsys_periph_ic_imp_xbar_0" Description="Vivado Synthesis Defaults" AutoIncrementalCheckpoint="false" WriteIncrSynthDcp="false" Dir="$PRUNDIR/mbc_wb_embsys_periph_ic_imp_xbar_0_synth_1" IncludeInArchive="true" IsChild="false" AutoIncrementalDir="$PSRCDIR/utils_1/imports/mbc_wb_embsys_periph_ic_imp_xbar_0_synth_1" AutoRQSDir="$PSRCDIR/utils_1/imports/mbc_wb_embsys_periph_ic_imp_xbar_0_synth_1" ParallelReportGen="true">
+      <Strategy Version="1" Minor="2">
+        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2026">
+          <Desc>Vivado Synthesis Defaults</Desc>
+        </StratHandle>
         <Step Id="synth_design"/>
       </Strategy>
       <GeneratedRun Dir="$PRUNDIR" File="gen_run.xml"/>
@@ -795,7 +1056,7 @@
       <Report Name="ROUTE_DESIGN.REPORT_METHODOLOGY" Enabled="1"/>
       <RQSFiles/>
     </Run>
-    <Run Id="mbc_wb_embsys_microblaze_0_axi_periph_0_impl_1" Type="Ft2:EntireDesign" Part="xc7a100tcsg324-1" ConstrsSet="mbc_wb_embsys_microblaze_0_axi_periph_0" Description="Default settings for Implementation." AutoIncrementalCheckpoint="false" WriteIncrSynthDcp="false" SynthRun="mbc_wb_embsys_microblaze_0_axi_periph_0_synth_1" IncludeInArchive="false" IsChild="false" GenFullBitstream="true" AutoIncrementalDir="$PSRCDIR/utils_1/imports/mbc_wb_embsys_microblaze_0_axi_periph_0_impl_1" AutoRQSDir="$PSRCDIR/utils_1/imports/mbc_wb_embsys_microblaze_0_axi_periph_0_impl_1" ParallelReportGen="true">
+    <Run Id="mbc_wb_embsys_axi_quad_spi_0_0_impl_1" Type="Ft2:EntireDesign" Part="xc7a100tcsg324-1" ConstrsSet="mbc_wb_embsys_axi_quad_spi_0_0" Description="Default settings for Implementation." AutoIncrementalCheckpoint="false" WriteIncrSynthDcp="false" SynthRun="mbc_wb_embsys_axi_quad_spi_0_0_synth_1" IncludeInArchive="false" IsChild="false" GenFullBitstream="true" AutoIncrementalDir="$PSRCDIR/utils_1/imports/mbc_wb_embsys_axi_quad_spi_0_0_impl_1" AutoRQSDir="$PSRCDIR/utils_1/imports/mbc_wb_embsys_axi_quad_spi_0_0_impl_1" ParallelReportGen="true">
       <Strategy Version="1" Minor="2">
         <StratHandle Name="Vivado Implementation Defaults" Flow="Vivado Implementation 2026"/>
         <Step Id="init_design"/>
@@ -812,9 +1073,87 @@
       <Report Name="ROUTE_DESIGN.REPORT_METHODOLOGY" Enabled="1"/>
       <RQSFiles/>
     </Run>
-    <Run Id="mbc_wb_embsys_axi_quad_spi_0_0_impl_1" Type="Ft2:EntireDesign" Part="xc7a100tcsg324-1" ConstrsSet="mbc_wb_embsys_axi_quad_spi_0_0" Description="Default settings for Implementation." AutoIncrementalCheckpoint="false" WriteIncrSynthDcp="false" SynthRun="mbc_wb_embsys_axi_quad_spi_0_0_synth_1" IncludeInArchive="false" IsChild="false" GenFullBitstream="true" AutoIncrementalDir="$PSRCDIR/utils_1/imports/mbc_wb_embsys_axi_quad_spi_0_0_impl_1" AutoRQSDir="$PSRCDIR/utils_1/imports/mbc_wb_embsys_axi_quad_spi_0_0_impl_1" ParallelReportGen="true">
+    <Run Id="mbc_wb_embsys_mem_ic_imp_auto_us_0_impl_1" Type="Ft2:EntireDesign" Part="xc7a100tcsg324-1" ConstrsSet="mbc_wb_embsys_mem_ic_imp_auto_us_0" Description="Default settings for Implementation." AutoIncrementalCheckpoint="false" WriteIncrSynthDcp="false" SynthRun="mbc_wb_embsys_mem_ic_imp_auto_us_0_synth_1" IncludeInArchive="false" IsChild="false" GenFullBitstream="true" AutoIncrementalDir="$PSRCDIR/utils_1/imports/mbc_wb_embsys_mem_ic_imp_auto_us_0_impl_1" AutoRQSDir="$PSRCDIR/utils_1/imports/mbc_wb_embsys_mem_ic_imp_auto_us_0_impl_1" ParallelReportGen="true">
       <Strategy Version="1" Minor="2">
-        <StratHandle Name="Vivado Implementation Defaults" Flow="Vivado Implementation 2026"/>
+        <StratHandle Name="Vivado Implementation Defaults" Flow="Vivado Implementation 2026">
+          <Desc>Default settings for Implementation.</Desc>
+        </StratHandle>
+        <Step Id="init_design"/>
+        <Step Id="opt_design"/>
+        <Step Id="power_opt_design"/>
+        <Step Id="place_design"/>
+        <Step Id="post_place_power_opt_design"/>
+        <Step Id="phys_opt_design"/>
+        <Step Id="route_design"/>
+        <Step Id="post_route_phys_opt_design"/>
+        <Step Id="write_bitstream"/>
+      </Strategy>
+      <ReportStrategy Name="Vivado Implementation Default Reports" Flow="Vivado Implementation 2026"/>
+      <Report Name="ROUTE_DESIGN.REPORT_METHODOLOGY" Enabled="1"/>
+      <RQSFiles/>
+    </Run>
+    <Run Id="mbc_wb_embsys_mem_ic_imp_auto_us_1_impl_1" Type="Ft2:EntireDesign" Part="xc7a100tcsg324-1" ConstrsSet="mbc_wb_embsys_mem_ic_imp_auto_us_1" Description="Default settings for Implementation." AutoIncrementalCheckpoint="false" WriteIncrSynthDcp="false" SynthRun="mbc_wb_embsys_mem_ic_imp_auto_us_1_synth_1" IncludeInArchive="false" IsChild="false" GenFullBitstream="true" AutoIncrementalDir="$PSRCDIR/utils_1/imports/mbc_wb_embsys_mem_ic_imp_auto_us_1_impl_1" AutoRQSDir="$PSRCDIR/utils_1/imports/mbc_wb_embsys_mem_ic_imp_auto_us_1_impl_1" ParallelReportGen="true">
+      <Strategy Version="1" Minor="2">
+        <StratHandle Name="Vivado Implementation Defaults" Flow="Vivado Implementation 2026">
+          <Desc>Default settings for Implementation.</Desc>
+        </StratHandle>
+        <Step Id="init_design"/>
+        <Step Id="opt_design"/>
+        <Step Id="power_opt_design"/>
+        <Step Id="place_design"/>
+        <Step Id="post_place_power_opt_design"/>
+        <Step Id="phys_opt_design"/>
+        <Step Id="route_design"/>
+        <Step Id="post_route_phys_opt_design"/>
+        <Step Id="write_bitstream"/>
+      </Strategy>
+      <ReportStrategy Name="Vivado Implementation Default Reports" Flow="Vivado Implementation 2026"/>
+      <Report Name="ROUTE_DESIGN.REPORT_METHODOLOGY" Enabled="1"/>
+      <RQSFiles/>
+    </Run>
+    <Run Id="mbc_wb_embsys_mem_ic_imp_auto_cc_0_impl_1" Type="Ft2:EntireDesign" Part="xc7a100tcsg324-1" ConstrsSet="mbc_wb_embsys_mem_ic_imp_auto_cc_0" Description="Default settings for Implementation." AutoIncrementalCheckpoint="false" WriteIncrSynthDcp="false" SynthRun="mbc_wb_embsys_mem_ic_imp_auto_cc_0_synth_1" IncludeInArchive="false" IsChild="false" GenFullBitstream="true" AutoIncrementalDir="$PSRCDIR/utils_1/imports/mbc_wb_embsys_mem_ic_imp_auto_cc_0_impl_1" AutoRQSDir="$PSRCDIR/utils_1/imports/mbc_wb_embsys_mem_ic_imp_auto_cc_0_impl_1" ParallelReportGen="true">
+      <Strategy Version="1" Minor="2">
+        <StratHandle Name="Vivado Implementation Defaults" Flow="Vivado Implementation 2026">
+          <Desc>Default settings for Implementation.</Desc>
+        </StratHandle>
+        <Step Id="init_design"/>
+        <Step Id="opt_design"/>
+        <Step Id="power_opt_design"/>
+        <Step Id="place_design"/>
+        <Step Id="post_place_power_opt_design"/>
+        <Step Id="phys_opt_design"/>
+        <Step Id="route_design"/>
+        <Step Id="post_route_phys_opt_design"/>
+        <Step Id="write_bitstream"/>
+      </Strategy>
+      <ReportStrategy Name="Vivado Implementation Default Reports" Flow="Vivado Implementation 2026"/>
+      <Report Name="ROUTE_DESIGN.REPORT_METHODOLOGY" Enabled="1"/>
+      <RQSFiles/>
+    </Run>
+    <Run Id="mbc_wb_embsys_mem_ic_imp_xbar_0_impl_1" Type="Ft2:EntireDesign" Part="xc7a100tcsg324-1" ConstrsSet="mbc_wb_embsys_mem_ic_imp_xbar_0" Description="Default settings for Implementation." AutoIncrementalCheckpoint="false" WriteIncrSynthDcp="false" SynthRun="mbc_wb_embsys_mem_ic_imp_xbar_0_synth_1" IncludeInArchive="false" IsChild="false" GenFullBitstream="true" AutoIncrementalDir="$PSRCDIR/utils_1/imports/mbc_wb_embsys_mem_ic_imp_xbar_0_impl_1" AutoRQSDir="$PSRCDIR/utils_1/imports/mbc_wb_embsys_mem_ic_imp_xbar_0_impl_1" ParallelReportGen="true">
+      <Strategy Version="1" Minor="2">
+        <StratHandle Name="Vivado Implementation Defaults" Flow="Vivado Implementation 2026">
+          <Desc>Default settings for Implementation.</Desc>
+        </StratHandle>
+        <Step Id="init_design"/>
+        <Step Id="opt_design"/>
+        <Step Id="power_opt_design"/>
+        <Step Id="place_design"/>
+        <Step Id="post_place_power_opt_design"/>
+        <Step Id="phys_opt_design"/>
+        <Step Id="route_design"/>
+        <Step Id="post_route_phys_opt_design"/>
+        <Step Id="write_bitstream"/>
+      </Strategy>
+      <ReportStrategy Name="Vivado Implementation Default Reports" Flow="Vivado Implementation 2026"/>
+      <Report Name="ROUTE_DESIGN.REPORT_METHODOLOGY" Enabled="1"/>
+      <RQSFiles/>
+    </Run>
+    <Run Id="mbc_wb_embsys_periph_ic_imp_xbar_0_impl_1" Type="Ft2:EntireDesign" Part="xc7a100tcsg324-1" ConstrsSet="mbc_wb_embsys_periph_ic_imp_xbar_0" Description="Default settings for Implementation." AutoIncrementalCheckpoint="false" WriteIncrSynthDcp="false" SynthRun="mbc_wb_embsys_periph_ic_imp_xbar_0_synth_1" IncludeInArchive="false" IsChild="false" GenFullBitstream="true" AutoIncrementalDir="$PSRCDIR/utils_1/imports/mbc_wb_embsys_periph_ic_imp_xbar_0_impl_1" AutoRQSDir="$PSRCDIR/utils_1/imports/mbc_wb_embsys_periph_ic_imp_xbar_0_impl_1" ParallelReportGen="true">
+      <Strategy Version="1" Minor="2">
+        <StratHandle Name="Vivado Implementation Defaults" Flow="Vivado Implementation 2026">
+          <Desc>Default settings for Implementation.</Desc>
+        </StratHandle>
         <Step Id="init_design"/>
         <Step Id="opt_design"/>
         <Step Id="power_opt_design"/>

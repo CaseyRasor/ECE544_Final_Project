@@ -4,7 +4,12 @@ REM Usage: run from the sim\esp32_spi directory:  run_sim_esp_spi.bat
 set VIVADO_BIN=C:\AMDDesignTools\2026.1\Vivado\bin
 set HDL=..\..\hdl
 
+REM JPEG decoder (wb_esp_spi v2.2): the vendored core is Verilog-2001, one file per call.
+REM Test 18 needs jpeg_test.hex / jpeg_test_565.hex: python make_jpeg_vectors.py
+for %%f in (%HDL%\jpeg\core_jpeg\*.v) do call %VIVADO_BIN%\xvlog.bat %%f || exit /b 1
 call %VIVADO_BIN%\xvlog.bat -sv ^
+  %HDL%\jpeg\jpeg_raster.sv ^
+  %HDL%\jpeg\jpeg_rx.sv ^
   %HDL%\lcd\lcd_fifo.sv ^
   %HDL%\esp32_spi\esp_spi_slave.sv ^
   %HDL%\esp32_spi\esp_downscale.sv ^
