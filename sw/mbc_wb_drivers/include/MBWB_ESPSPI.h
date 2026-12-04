@@ -303,6 +303,35 @@ void MBWB_ESPSPI_downscaleStart(bool Enable, bool Depth24);
 /** @brief CNN input words the downscaler has written since its start (12288 = done). */
 u32 MBWB_ESPSPI_getDownscaleCount(void);
 
+/** @brief The bitstream has the hardware JPEG decoder (wb_esp_spi v2.2, DSCTRL.JPEG_AVAIL). */
+bool MBWB_ESPSPI_jpegAvailable(void);
+
+/**
+ * @brief Hand the next @p Length RX FIFO bytes to the hardware JPEG decoder (v2.2).
+ *
+ * Read the stream's own header from the RX FIFO first: from this call on, the
+ * hardware (not the CPU) empties the RX FIFO, up to @p Length bytes.  The
+ * decoded 320x320 RGB565 image goes to the downscaler / CNN input with
+ * @p Downscale, and to the 2 KB pixel FIFO with @p PixOut: while JPEG mode is
+ * on, MBWB_ESPSPI_readPixels() / readWords() / read() and the RX level read
+ * that pixel FIFO, so raw RGB565 code reads decoded pixels unchanged.  Also
+ * restarts the downscaler.  Call MBWB_ESPSPI_jpegStop() when
+ * MBWB_ESPSPI_jpegFinished() reports the end, to read the RX FIFO again.
+ */
+void MBWB_ESPSPI_jpegStart(u32 Length, bool Downscale, bool PixOut);
+
+/** @brief Leave JPEG mode and stop the downscaler (DSCTRL = 0). */
+void MBWB_ESPSPI_jpegStop(void);
+
+/** @brief JPEG bytes the hardware has given to the decoder since jpegStart(). */
+u32 MBWB_ESPSPI_jpegCount(void);
+
+/** @brief The DSCTRL register: MBWB_ESPSPI_DSCTRL_JDONE_MASK, _JERROR_MASK, _DONE_MASK, ... */
+u32 MBWB_ESPSPI_getDownscaleControl(void);
+
+/** @brief Width [15:0] and height [31:16] from the JPEG's frame header (0 until read). */
+u32 MBWB_ESPSPI_jpegSize(void);
+
 /**
  * @brief Read exactly @p Length bytes, waiting as needed.
  *

@@ -15,7 +15,7 @@ XMicroblaze_Config XMicroblaze_ConfigTable[] __attribute__ ((section (".drvcfg_s
 		0x5f5e100,  /* xlnx,freq */
 		0x0,  /* xlnx,use-msr-instr */
 		0x10,  /* d-cache-line-size */
-		0x0,  /* xlnx,dcache-always-used */
+		0x1,  /* xlnx,dcache-always-used */
 		0x2000,  /* d-cache-size */
 		 0,  /* i-cache-line-size */
 		 0,  /* i-cache-size */
