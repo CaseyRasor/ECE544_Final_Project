@@ -228,6 +228,42 @@ set_max_delay -datapath_only 6.0 \
 #set_property -dict { PACKAGE_PIN F3    IOSTANDARD LVCMOS33 } [get_ports { JD[10] }]; #IO_L13N_T2_MRCC_35 Sch=jd[10]
 
 
+## OV5640 camera (Waveshare OV5640 Camera Board (B), wb_camera) on JC + JD.
+## The camera's I/O is 3.3 V (DOVDD = 3.3V on the board), so it connects
+## directly.  Camera header P1 pin numbers in brackets; see
+## docs/camera-mode-plan.md.  Take 3.3V and GND from both Pmods.
+##   JC1 = D0 [16]   JC7  = D4 [12]      JD1 = VSYNC [5]   JD7  = RESET [17]
+##   JC2 = D1 [15]   JC8  = D5 [11]      JD2 = HREF  [6]   JD8  = PWDN  [18]
+##   JC3 = D2 [14]   JC9  = D6 [10]      JD3 = SIOC  [3]   JD9  = XCLK  [8]
+##   JC4 = D3 [13]   JC10 = D7 [9]       JD4 = SIOD  [4]   JD10 = PCLK  [7]
+## Data, sync and PCLK have pull-downs so an unplugged camera reads as idle
+## (CAM_STATUS.PCLK_OK = 0).  PCLK is oversampled by the 100 MHz clock, not
+## used as a clock (F3 is the N side of an MRCC pair, which cannot take a
+## single-ended clock).  SIOC/SIOD/RESET are open drain (pull-ups on the camera
+## board).  PWDN is driven low unless software sets CAM_CTRL.PWDN.
+set_property -dict { PACKAGE_PIN K1    IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { CAM_D[0] }];  #jc[1]
+set_property -dict { PACKAGE_PIN F6    IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { CAM_D[1] }];  #jc[2]
+set_property -dict { PACKAGE_PIN J2    IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { CAM_D[2] }];  #jc[3]
+set_property -dict { PACKAGE_PIN G6    IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { CAM_D[3] }];  #jc[4]
+set_property -dict { PACKAGE_PIN E7    IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { CAM_D[4] }];  #jc[7]
+set_property -dict { PACKAGE_PIN J3    IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { CAM_D[5] }];  #jc[8]
+set_property -dict { PACKAGE_PIN J4    IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { CAM_D[6] }];  #jc[9]
+set_property -dict { PACKAGE_PIN E6    IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { CAM_D[7] }];  #jc[10]
+set_property -dict { PACKAGE_PIN H4    IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { CAM_VSYNC }]; #jd[1]
+set_property -dict { PACKAGE_PIN H1    IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { CAM_HREF }];  #jd[2]
+set_property -dict { PACKAGE_PIN G1    IOSTANDARD LVCMOS33 }               [get_ports { CAM_SIOC }];  #jd[3]
+set_property -dict { PACKAGE_PIN G3    IOSTANDARD LVCMOS33 }               [get_ports { CAM_SIOD }];  #jd[4]
+set_property -dict { PACKAGE_PIN H2    IOSTANDARD LVCMOS33 }               [get_ports { CAM_RESETN }]; #jd[7]
+set_property -dict { PACKAGE_PIN G4    IOSTANDARD LVCMOS33 }               [get_ports { CAM_PWDN }];  #jd[8]
+set_property -dict { PACKAGE_PIN G2    IOSTANDARD LVCMOS33 DRIVE 8 SLEW SLOW } [get_ports { CAM_XCLK }]; #jd[9]
+set_property -dict { PACKAGE_PIN F3    IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { CAM_PCLK }];  #jd[10]
+
+## All camera inputs go through two-flop synchronizers (cam_dvp_rx, cam_sccb);
+## the outputs are slow or quasi-static.
+set_false_path -from [get_ports { CAM_PCLK CAM_VSYNC CAM_HREF CAM_D[*] CAM_SIOD CAM_SIOC CAM_RESETN }]
+set_false_path -to   [get_ports { CAM_XCLK CAM_PWDN CAM_RESETN CAM_SIOC CAM_SIOD }]
+
+
 ##Pmod Header JXADC
 
 #set_property -dict { PACKAGE_PIN A14   IOSTANDARD LVDS     } [get_ports { XA_N[1] }]; #IO_L9N_T1_DQS_AD3N_15 Sch=xa_n[1]

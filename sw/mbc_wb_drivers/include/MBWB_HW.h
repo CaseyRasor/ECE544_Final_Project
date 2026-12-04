@@ -28,7 +28,8 @@
  *   - Region 4: ESP32 link - SPI (wb_esp_spi, MBWB_ESPSPI_*) in this build;
  *               the UART version (wb_esp, MBWB_ESP_*) uses the same region
  *   - Region 5: MobileNet CNN (wb_cnn, MBWB_CNN.h)
- *   - Regions 6-7: unused (answered by the error peripheral)
+ *   - Region 6: OV5640 camera (wb_camera, MBWB_CAM_*)
+ *   - Region 7: unused (answered by the error peripheral)
  * Each peripheral occupies one 64 KB MMIO region.
  *
  * All MBWB peripherals use 32-bit registers with:
@@ -66,6 +67,7 @@ extern "C" {
 #define MBWB_LCD_BASEADDR        (MBWB_MMIO_BASEADDR + 0x00030000U)
 #define MBWB_ESP_BASEADDR        (MBWB_MMIO_BASEADDR + 0x00040000U)
 #define MBWB_CNN_BASEADDR        (MBWB_MMIO_BASEADDR + 0x00050000U)
+#define MBWB_CAM_BASEADDR        (MBWB_MMIO_BASEADDR + 0x00060000U)
 
 #define MBWB_PERIPHERAL_REGION_SIZE  0x00010000U
 
@@ -96,6 +98,7 @@ extern "C" {
 #define MBWB_REG20  0x14U
 #define MBWB_REG21  0x15U
 #define MBWB_REG22  0x16U
+#define MBWB_REG23  0x17U
 
 #define MBWB_REG_OFFSET(RegIndex)    ((u32)(RegIndex) << 2U)
 
@@ -311,6 +314,74 @@ extern "C" {
 #define MBWB_ESPSPI_JPEGLEN_MASK        0x00FFFFFFU
 #define MBWB_ESPSPI_DSCOUNT_MASK        0x00003FFFU  // CNN words written (12288 per image)
 #define MBWB_ESPSPI_ID_VALUE            0x45535049U  // "ESPI"
+
+/* -------------------------------------------------------------------------- */
+/*  OV5640 camera peripheral register map (hdl/camera/wb_camera.sv)            */
+/* -------------------------------------------------------------------------- */
+
+#define MBWB_CAM_CTRL_REG          MBWB_REG0   // byte offset 0x00  RW
+#define MBWB_CAM_STATUS_REG        MBWB_REG1   // byte offset 0x04  RO + W1C flag bits
+#define MBWB_CAM_CAPTURE_REG       MBWB_REG2   // byte offset 0x08  RW (write: arm)
+#define MBWB_CAM_SIZE_REG          MBWB_REG3   // byte offset 0x0C  RW  [11:0] W, [27:16] H
+#define MBWB_CAM_LASTSIZE_REG      MBWB_REG4   // byte offset 0x10  RO  last line / frame
+#define MBWB_CAM_FRAMES_REG        MBWB_REG5   // byte offset 0x14  RO  [15:0] frames, [31:16] LCD frames
+#define MBWB_CAM_FTIME_REG         MBWB_REG6   // byte offset 0x18  RO  frame period, 100 MHz clocks
+#define MBWB_CAM_LTIME_REG         MBWB_REG7   // byte offset 0x1C  RO  line period, clocks
+#define MBWB_CAM_HTIME_REG         MBWB_REG8   // byte offset 0x20  RO  HREF active time, clocks
+#define MBWB_CAM_PCLKFREQ_REG      MBWB_REG9   // byte offset 0x24  RO  PCLK in kHz
+#define MBWB_CAM_PIXDATA_REG       MBWB_REG10  // byte offset 0x28  RO (pops) two RGB565 pixels
+#define MBWB_CAM_PIXLEVEL_REG      MBWB_REG11  // byte offset 0x2C  RO  [15:0] words, [31:16] depth
+#define MBWB_CAM_SCCB_REG          MBWB_REG12  // byte offset 0x30  W: start, R: result
+#define MBWB_CAM_SCCBCFG_REG       MBWB_REG13  // byte offset 0x34  RW  [7:0] ID, [31:16] divider
+#define MBWB_CAM_XCLKDIV_REG       MBWB_REG14  // byte offset 0x38  RW
+#define MBWB_CAM_LCDTHR_REG        MBWB_REG15  // byte offset 0x3C  RW
+#define MBWB_CAM_TPCFG_REG         MBWB_REG16  // byte offset 0x40  RW  test pattern timing
+#define MBWB_CAM_ID_REG            MBWB_REG17  // byte offset 0x44  RO
+#define MBWB_CAM_DROPS_REG         MBWB_REG18  // byte offset 0x48  RO  [15:0] cut, [31:16] skipped
+#define MBWB_CAM_LIVE_REG          MBWB_REG19  // byte offset 0x4C  RW  [0] live view
+
+#define MBWB_CAM_ID_VALUE          0x43414D35U  // "CAM5"
+
+/* CAM_CTRL fields */
+#define MBWB_CAM_CTRL_XCLK_EN_MASK    0x00000001U  // drive XCLK
+#define MBWB_CAM_CTRL_PWDN_MASK       0x00000002U  // drive PWDN high (only if R7 is not fitted)
+#define MBWB_CAM_CTRL_RESET_MASK      0x00000004U  // hold RESETB low
+#define MBWB_CAM_CTRL_DS_OWN_MASK     0x00000010U  // camera feeds the ESP link's downscaler
+#define MBWB_CAM_CTRL_VSYNC_POL_MASK  0x00000020U  // frame starts on VSYNC falling
+#define MBWB_CAM_CTRL_HREF_POL_MASK   0x00000040U  // HREF low = line data
+#define MBWB_CAM_CTRL_PCLK_POL_MASK   0x00000080U  // sample on PCLK falling
+#define MBWB_CAM_CTRL_DLY_SHIFT       8U           // [9:8] sample delay
+#define MBWB_CAM_CTRL_DLY_MASK        0x00000300U
+#define MBWB_CAM_CTRL_SWAP_MASK       0x00000400U  // low byte of each pixel first
+#define MBWB_CAM_CTRL_TEST_MASK       0x00000800U  // built-in test pattern instead of the pins
+
+/* CAM_STATUS fields */
+#define MBWB_CAM_STATUS_VSYNC_MASK      0x00000001U
+#define MBWB_CAM_STATUS_HREF_MASK       0x00000002U
+#define MBWB_CAM_STATUS_PCLK_OK_MASK    0x00000004U
+#define MBWB_CAM_STATUS_LCD_FRAME_MASK  0x00000008U
+#define MBWB_CAM_STATUS_CAP_ARMED_MASK  0x00000010U
+#define MBWB_CAM_STATUS_CAP_BUSY_MASK   0x00000020U
+#define MBWB_CAM_STATUS_SCCB_BUSY_MASK  0x00000040U
+#define MBWB_CAM_STATUS_SCCB_NACK_MASK  0x00000080U
+#define MBWB_CAM_STATUS_CAP_DONE_MASK   0x00010000U  // W1C
+#define MBWB_CAM_STATUS_LCD_OVF_MASK    0x00020000U  // W1C
+#define MBWB_CAM_STATUS_FIFO_OVF_MASK   0x00040000U  // W1C
+#define MBWB_CAM_STATUS_SIZE_ERR_MASK   0x00080000U  // W1C
+#define MBWB_CAM_STATUS_FRAME_MASK      0x00100000U  // W1C
+#define MBWB_CAM_STATUS_W1C_MASK        0x001F0000U
+
+/* CAM_CAPTURE sinks */
+#define MBWB_CAM_CAPTURE_FIFO_MASK   0x00000001U  // pixel FIFO (CAM_PIXDATA)
+#define MBWB_CAM_CAPTURE_DS_MASK     0x00000002U  // downscaler -> CNN input
+#define MBWB_CAM_CAPTURE_LCD_MASK    0x00000004U  // LCD (and stop the live view after it)
+
+/* CAM_SCCB fields */
+#define MBWB_CAM_SCCB_READ_MASK      0x80000000U
+#define MBWB_CAM_SCCB_REG_SHIFT      8U
+#define MBWB_CAM_SCCB_DATA_MASK      0x000000FFU
+#define MBWB_CAM_SCCB_BUSY_MASK      0x00000100U
+#define MBWB_CAM_SCCB_NACK_MASK      0x00000200U
 
 /* -------------------------------------------------------------------------- */
 /*  AXI interrupt-controller input assignments                                */

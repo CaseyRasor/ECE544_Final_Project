@@ -1,9 +1,58 @@
+INFO: [VRFC 10-2263] Analyzing Verilog file "C:/Users/casey/Vivado/final_project/hdl/jpeg/core_jpeg/jpeg_bitbuffer.v" into library work
+INFO: [VRFC 10-311] analyzing module jpeg_bitbuffer
+INFO: [VRFC 10-2263] Analyzing Verilog file "C:/Users/casey/Vivado/final_project/hdl/jpeg/core_jpeg/jpeg_core.v" into library work
+INFO: [VRFC 10-311] analyzing module jpeg_core
+INFO: [VRFC 10-2263] Analyzing Verilog file "C:/Users/casey/Vivado/final_project/hdl/jpeg/core_jpeg/jpeg_dht.v" into library work
+INFO: [VRFC 10-311] analyzing module jpeg_dht
+INFO: [VRFC 10-2263] Analyzing Verilog file "C:/Users/casey/Vivado/final_project/hdl/jpeg/core_jpeg/jpeg_dht_std_cx_ac.v" into library work
+INFO: [VRFC 10-311] analyzing module jpeg_dht_std_cx_ac
+INFO: [VRFC 10-2263] Analyzing Verilog file "C:/Users/casey/Vivado/final_project/hdl/jpeg/core_jpeg/jpeg_dht_std_cx_dc.v" into library work
+INFO: [VRFC 10-311] analyzing module jpeg_dht_std_cx_dc
+INFO: [VRFC 10-2263] Analyzing Verilog file "C:/Users/casey/Vivado/final_project/hdl/jpeg/core_jpeg/jpeg_dht_std_y_ac.v" into library work
+INFO: [VRFC 10-311] analyzing module jpeg_dht_std_y_ac
+INFO: [VRFC 10-2263] Analyzing Verilog file "C:/Users/casey/Vivado/final_project/hdl/jpeg/core_jpeg/jpeg_dht_std_y_dc.v" into library work
+INFO: [VRFC 10-311] analyzing module jpeg_dht_std_y_dc
+INFO: [VRFC 10-2263] Analyzing Verilog file "C:/Users/casey/Vivado/final_project/hdl/jpeg/core_jpeg/jpeg_dqt.v" into library work
+INFO: [VRFC 10-311] analyzing module jpeg_dqt
+INFO: [VRFC 10-2263] Analyzing Verilog file "C:/Users/casey/Vivado/final_project/hdl/jpeg/core_jpeg/jpeg_idct.v" into library work
+INFO: [VRFC 10-311] analyzing module jpeg_idct
+INFO: [VRFC 10-2263] Analyzing Verilog file "C:/Users/casey/Vivado/final_project/hdl/jpeg/core_jpeg/jpeg_idct_fifo.v" into library work
+INFO: [VRFC 10-311] analyzing module jpeg_idct_fifo
+INFO: [VRFC 10-2263] Analyzing Verilog file "C:/Users/casey/Vivado/final_project/hdl/jpeg/core_jpeg/jpeg_idct_ram.v" into library work
+INFO: [VRFC 10-311] analyzing module jpeg_idct_ram
+INFO: [VRFC 10-2263] Analyzing Verilog file "C:/Users/casey/Vivado/final_project/hdl/jpeg/core_jpeg/jpeg_idct_ram_dp.v" into library work
+INFO: [VRFC 10-311] analyzing module jpeg_idct_ram_dp
+INFO: [VRFC 10-2263] Analyzing Verilog file "C:/Users/casey/Vivado/final_project/hdl/jpeg/core_jpeg/jpeg_idct_transpose.v" into library work
+INFO: [VRFC 10-311] analyzing module jpeg_idct_transpose
+INFO: [VRFC 10-2263] Analyzing Verilog file "C:/Users/casey/Vivado/final_project/hdl/jpeg/core_jpeg/jpeg_idct_transpose_ram.v" into library work
+INFO: [VRFC 10-311] analyzing module jpeg_idct_transpose_ram
+INFO: [VRFC 10-2263] Analyzing Verilog file "C:/Users/casey/Vivado/final_project/hdl/jpeg/core_jpeg/jpeg_idct_x.v" into library work
+INFO: [VRFC 10-311] analyzing module jpeg_idct_x
+INFO: [VRFC 10-2263] Analyzing Verilog file "C:/Users/casey/Vivado/final_project/hdl/jpeg/core_jpeg/jpeg_idct_y.v" into library work
+INFO: [VRFC 10-311] analyzing module jpeg_idct_y
+INFO: [VRFC 10-2263] Analyzing Verilog file "C:/Users/casey/Vivado/final_project/hdl/jpeg/core_jpeg/jpeg_input.v" into library work
+INFO: [VRFC 10-311] analyzing module jpeg_input
+INFO: [VRFC 10-2263] Analyzing Verilog file "C:/Users/casey/Vivado/final_project/hdl/jpeg/core_jpeg/jpeg_mcu_id.v" into library work
+INFO: [VRFC 10-311] analyzing module jpeg_mcu_id
+INFO: [VRFC 10-2263] Analyzing Verilog file "C:/Users/casey/Vivado/final_project/hdl/jpeg/core_jpeg/jpeg_mcu_proc.v" into library work
+INFO: [VRFC 10-311] analyzing module jpeg_mcu_proc
+INFO: [VRFC 10-2263] Analyzing Verilog file "C:/Users/casey/Vivado/final_project/hdl/jpeg/core_jpeg/jpeg_output.v" into library work
+INFO: [VRFC 10-311] analyzing module jpeg_output
+INFO: [VRFC 10-2263] Analyzing Verilog file "C:/Users/casey/Vivado/final_project/hdl/jpeg/core_jpeg/jpeg_output_cx_ram.v" into library work
+INFO: [VRFC 10-311] analyzing module jpeg_output_cx_ram
+INFO: [VRFC 10-311] analyzing module jpeg_output_cx_ram_ram_dp_256_8
+INFO: [VRFC 10-2263] Analyzing Verilog file "C:/Users/casey/Vivado/final_project/hdl/jpeg/core_jpeg/jpeg_output_fifo.v" into library work
+INFO: [VRFC 10-311] analyzing module jpeg_output_fifo
+INFO: [VRFC 10-2263] Analyzing Verilog file "C:/Users/casey/Vivado/final_project/hdl/jpeg/core_jpeg/jpeg_output_y_ram.v" into library work
+INFO: [VRFC 10-311] analyzing module jpeg_output_y_ram
+INFO: [VRFC 10-311] analyzing module jpeg_output_y_ram_ram_dp_512_9
 INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/Verilog-MobileNet/rtl/cnn_ram.sv" into library work
 INFO: [VRFC 10-311] analyzing module cnn_ram
 INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/Verilog-MobileNet/rtl/cnn_weights.sv" into library work
 INFO: [VRFC 10-311] analyzing module cnn_weights
 INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/Verilog-MobileNet/rtl/cnn_core.sv" into library work
 INFO: [VRFC 10-311] analyzing module cnn_core
+INFO: [VRFC 10-311] analyzing module cnn_requant
 INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/Verilog-MobileNet/rtl/wb_cnn.sv" into library work
 INFO: [VRFC 10-311] analyzing module wb_cnn
 INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/hdl/wishbone/wb_cnn_cdc.sv" into library work
@@ -33,12 +82,26 @@ INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_p
 INFO: [VRFC 10-311] analyzing module esp_spi_slave
 INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/hdl/esp32_spi/esp_downscale.sv" into library work
 INFO: [VRFC 10-311] analyzing module esp_downscale
+INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/hdl/jpeg/jpeg_raster.sv" into library work
+INFO: [VRFC 10-311] analyzing module jpeg_raster
+INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/hdl/jpeg/jpeg_rx.sv" into library work
+INFO: [VRFC 10-311] analyzing module jpeg_rx
 INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/hdl/esp32_spi/wb_esp_spi.sv" into library work
 INFO: [VRFC 10-311] analyzing module wb_esp_spi
+INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/hdl/camera/cam_dvp_rx.sv" into library work
+INFO: [VRFC 10-311] analyzing module cam_dvp_rx
+INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/hdl/camera/cam_sccb.sv" into library work
+INFO: [VRFC 10-311] analyzing module cam_sccb
+INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/hdl/camera/cam_testpattern.sv" into library work
+INFO: [VRFC 10-311] analyzing module cam_testpattern
+INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/hdl/camera/wb_camera.sv" into library work
+INFO: [VRFC 10-311] analyzing module wb_camera
 INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/hdl/wishbone/wb_subsystem.sv" into library work
 INFO: [VRFC 10-311] analyzing module wb_subsystem
 INFO: [VRFC 10-2263] Analyzing SystemVerilog file "C:/Users/casey/Vivado/final_project/sim/tb_wb_lcd.sv" into library work
 INFO: [VRFC 10-311] analyzing module tb_wb_lcd
+WARNING: [VRFC 10-3824] variable 'first' must explicitly be declared as automatic or static [C:/Users/casey/Vivado/final_project/sim/tb_wb_lcd.sv:273]
+WARNING: [VRFC 10-3824] variable 't' must explicitly be declared as automatic or static [C:/Users/casey/Vivado/final_project/sim/tb_wb_lcd.sv:298]
 INFO: [VRFC 10-2263] Analyzing Verilog file "C:/AMDDesignTools/2026.1/data/verilog/src/glbl.v" into library work
 INFO: [VRFC 10-311] analyzing module glbl
 Vivado Simulator v2026.1
@@ -48,8 +111,8 @@ Running: C:/AMDDesignTools/2026.1/Vivado/bin/unwrapped/win64.o/xelab.exe -debug 
 Multi-threading is on. Using 6 slave threads.
 Starting static elaboration
 Pass Through NonSizing Optimizer
-WARNING: [VRFC 10-3645] port 'ESP_MISO_OE' remains unconnected for this instance [C:/Users/casey/Vivado/final_project/sim/tb_wb_lcd.sv:32]
-WARNING: [VRFC 10-5021] port 'ESP_IO1' is not connected on this instance [C:/Users/casey/Vivado/final_project/sim/tb_wb_lcd.sv:32]
+WARNING: [VRFC 10-3645] port 'ESP_MISO_OE' remains unconnected for this instance [C:/Users/casey/Vivado/final_project/sim/tb_wb_lcd.sv:33]
+WARNING: [VRFC 10-5021] port 'ESP_IO1' is not connected on this instance [C:/Users/casey/Vivado/final_project/sim/tb_wb_lcd.sv:33]
 Completed static elaboration
 Starting simulation data flow analysis
 Completed simulation data flow analysis
@@ -68,13 +131,43 @@ Compiling module work.wb_lcd
 Compiling module work.esp_spi_slave
 Compiling module work.lcd_fifo(W=8,LG=10)
 Compiling module work.lcd_fifo(W=8,LG=12)
-Compiling module work.esp_downscale_default
+Compiling module work.esp_downscale
+Compiling module work.jpeg_input
+Compiling module work.jpeg_dht(SUPPORT_WRITABLE_DHT=1)
+Compiling module work.jpeg_idct_ram_dp
+Compiling module work.jpeg_idct_ram
+Compiling module work.jpeg_idct_x
+Compiling module work.jpeg_idct_transpose_ram
+Compiling module work.jpeg_idct_transpose
+Compiling module work.jpeg_idct_y
+Compiling module work.jpeg_idct_fifo(WIDTH=32,DEPTH=8,...
+Compiling module work.jpeg_idct
+Compiling module work.jpeg_dqt
+Compiling module work.jpeg_output_y_ram_ram_dp_512_9
+Compiling module work.jpeg_output_y_ram
+Compiling module work.jpeg_output_cx_ram_ram_dp_256_8
+Compiling module work.jpeg_output_cx_ram
+Compiling module work.jpeg_output_fifo(WIDTH=32,DEPTH=...
+Compiling module work.jpeg_output
+Compiling module work.jpeg_bitbuffer
+Compiling module work.jpeg_mcu_id
+Compiling module work.jpeg_mcu_proc
+Compiling module work.jpeg_core(SUPPORT_WRITABLE_DHT=1...
+Compiling module work.jpeg_raster_default
+Compiling module work.jpeg_rx
+Compiling module work.lcd_fifo(W=8,LG=11)
 Compiling module work.wb_esp_spi_default
 Compiling module work.cnn_ram
 Compiling module work.cnn_weights
-Compiling module work.cnn_core
+Compiling module work.cnn_requant
+Compiling module work.cnn_core_default
 Compiling module work.wb_cnn
 Compiling module work.wb_cnn_cdc
+Compiling module work.cam_testpattern
+Compiling module work.cam_dvp_rx
+Compiling module work.lcd_fifo(W=32,LG=10)
+Compiling module work.cam_sccb
+Compiling module work.wb_camera_default
 Compiling module work.wb_subsystem
 Compiling module work.tb_wb_lcd
 Compiling module work.glbl
@@ -84,7 +177,7 @@ Built simulation snapshot tb_wb_lcd_sim
   **** SW Build 6511674 on Tue Jun 16 11:02:23 MDT 2026
   **** IP Build 6504888 on Tue Jun 09 09:05:25 MDT 2026
   **** SharedData Build 6501428 on Mon Jun 08 17:34:18 MDT 2026
-  **** Start of session at: Wed Dec  2 12:26:34 2026
+  **** Start of session at: Thu Dec  3 20:00:33 2026
     ** Copyright 1986-2022 Xilinx, Inc. All Rights Reserved.
     ** Copyright 2022-2026 Advanced Micro Devices, Inc. All Rights Reserved.
 
@@ -106,10 +199,12 @@ WARNING: 5ns : none of the conditions were true for unique case from File:C:/Use
 [2371225000] overflow test done (max ack wait 336 cycles)
 [51523405000] full-screen fill done
 [51527965000] flush test done
-[51528315000] ESP region 4 / CNN region 5 / free regions test done
+[51528255000] ESP region 4 / CNN region 5 / free region test done
+[51590555000] camera live view: 6 frames to the LCD (215 LCD bytes)
+[51886685000] camera capture to the downscaler: 192 CNN words
 *** TEST PASSED ***
-$finish called at time : 51528315 ns : File "C:/Users/casey/Vivado/final_project/sim/tb_wb_lcd.sv" Line 250
-run: Time (s): cpu = 00:00:00 ; elapsed = 00:02:51 . Memory (MB): peak = 237.141 ; gain = 0.000
+$finish called at time : 51886745 ns : File "C:/Users/casey/Vivado/final_project/sim/tb_wb_lcd.sv" Line 314
+run: Time (s): cpu = 00:00:01 ; elapsed = 00:19:28 . Memory (MB): peak = 237.758 ; gain = 0.000
 exit
-INFO: xsimkernel Simulation Memory Usage: 24120 KB (Peak: 24120 KB), Simulation CPU Usage: 169234 ms
-INFO: [Common 17-206] Exiting xsim at Wed Dec  2 12:29:27 2026...
+INFO: xsimkernel Simulation Memory Usage: 25972 KB (Peak: 25972 KB), Simulation CPU Usage: 1141749 ms
+INFO: [Common 17-206] Exiting xsim at Thu Dec  3 20:20:03 2026...

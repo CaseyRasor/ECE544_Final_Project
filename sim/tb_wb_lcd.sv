@@ -28,6 +28,7 @@ module tb_wb_lcd;
     logic sclk, mosi, cs_n, dc, rst_n, bl;
     logic irq0, irq1, irq2, irq3;
     logic esp_miso, esp_attn;
+    logic cam_xclk, cam_pwdn, cam_rst_low, cam_sioc_low, cam_siod_low;
 
     wb_subsystem dut (
         .i_clk(clk), .i_reset(rst), .i_cnn_clk(cnn_clk),
@@ -40,6 +41,10 @@ module tb_wb_lcd;
         .LCD_SCLK(sclk), .LCD_MOSI(mosi), .LCD_CS_N(cs_n), .LCD_DC(dc),
         .LCD_RST_N(rst_n), .LCD_BL(bl),
         .ESP_SCLK(1'b0), .ESP_CS_N(1'b1), .ESP_MOSI(1'b0), .ESP_MISO(esp_miso), .ESP_ATTN(esp_attn),
+        // camera pins idle: the tests below use the camera's built-in test pattern
+        .CAM_PCLK(1'b0), .CAM_VSYNC(1'b0), .CAM_HREF(1'b0), .CAM_D(8'h00),
+        .CAM_XCLK(cam_xclk), .CAM_PWDN(cam_pwdn), .CAM_RESET_LOW(cam_rst_low),
+        .CAM_SIOC_LOW(cam_sioc_low), .CAM_SIOD_LOW(cam_siod_low), .CAM_SIOD(!cam_siod_low),
         .wb_debug()
     );
 
@@ -72,11 +77,11 @@ module tb_wb_lcd;
     // The real axlite2wbsp bridge can move its address on to the next request
     // before the slave ACKs.  The mux must keep routing the first request (LCD
     // ID read, region 3) to completion, hold STALL meanwhile, and accept the
-    // queued request (free region 6 -> wb_err) only after STALL falls.
+    // queued request (free region 7 -> wb_err) only after STALL falls.
     task automatic check_delayed_route();
         int timeout;
         @(negedge clk); cyc = 1; stb = 1; we = 0; addr = LCD_BASE + R_ID;
-        @(negedge clk); addr = 32'h0006_0000;		// master advances early
+        @(negedge clk); addr = 32'h0007_0000;		// master advances early
         if (!stall) begin $error("no STALL while the LCD read is pending"); errors++; end
         timeout = 0;
         while (!ack && timeout < 16) begin @(negedge clk); timeout++; end
@@ -222,7 +227,7 @@ module tb_wb_lcd;
         expect_bytes(exp);
         $display("[%0t] flush test done", $time);
 
-        // ---- ESP32 SPI link in region 4, CNN in region 5, unused regions 6-7 ----
+        // ---- ESP32 SPI link in region 4, CNN in region 5, unused region 7 ----
         wb_xfer_abs(0, 32'h0004_0030, 0, q);		// ESP_ID
         if (q !== 32'h4553_5049) begin $error("ESP ID %h", q); errors++; end
         if (irq2 !== 0) begin $error("ESP IRQ before enable"); errors++; end
@@ -234,16 +239,75 @@ module tb_wb_lcd;
         wb_xfer_abs(1, 32'h0004_0000, 32'h0, q);
         if (irq2 !== 0) begin $error("ESP IRQ after disable"); errors++; end
         wb_xfer_abs(0, 32'h0005_0000, 0, q);		// CNN ID
-        if (q !== 32'h434E_4E33) begin $error("CNN ID %h", q); errors++; end
+        if (q !== 32'h434E_4E34) begin $error("CNN ID %h", q); errors++; end
         if (irq3 !== 0) begin $error("CNN IRQ asserted at idle"); errors++; end
-        for (int r = 6; r < 8; r++) begin			// free regions must still ACK
+        for (int r = 7; r < 8; r++) begin			// the free region must still ACK
             wb_xfer_abs(0, 32'(r) << 16, 0, q);
             if (q !== 32'hDEAD_BEEF) begin $error("region %0d read %h", r, q); errors++; end
             wb_xfer_abs(1, 32'(r) << 16, 32'hDEAD_BEEF, q);
         end
         wb_xfer_abs(0, LCD_BASE + R_ID, 0, q);		// LCD still decodes in region 3
         if (q !== 32'h37373936) begin $error("LCD ID after region test %h", q); errors++; end
-        $display("[%0t] ESP region 4 / CNN region 5 / free regions test done", $time);
+        $display("[%0t] ESP region 4 / CNN region 5 / free region test done", $time);
+
+        // ---- camera in region 6: wiring to the LCD FIFO and the ESP downscaler ----
+        wb_xfer_abs(0, 32'h0006_0044, 0, q);		// CAM_ID
+        if (q !== 32'h4341_4D35) begin $error("camera ID %h", q); errors++; end
+        if (cam_rst_low !== 1 || cam_pwdn !== 0 || cam_xclk !== 0 || cam_sioc_low || cam_siod_low) begin
+            $error("camera pins after reset"); errors++;
+        end
+        // live view of 8x2 test-pattern frames: RAMWR + 16 pixels per frame on the LCD
+        wait_idle();
+        got.delete();
+        wr(R_CLKDIV, 0);					// 50 MHz
+        wb_xfer_abs(1, 32'h0006_000C, {4'h0, 12'd2, 4'h0, 12'd8}, q);	// SIZE 8x2
+        wb_xfer_abs(1, 32'h0006_0040, {8'd2, 4'h0, 12'd40, 8'd1}, q);	// TPCFG
+        wb_xfer_abs(1, 32'h0006_0000, 32'h800, q);	// CTRL: TEST
+        wb_xfer_abs(1, 32'h0006_004C, 32'h1, q);	// LIVE
+        repeat (6000) @(posedge clk);
+        wb_xfer_abs(1, 32'h0006_004C, 32'h0, q);
+        repeat (200) @(posedge clk);
+        wait_idle();
+        wb_xfer_abs(0, 32'h0006_0014, 0, q);		// FRAMES
+        begin
+            int first = -1, frames = 0;
+            for (int i = 0; i < got.size(); i++)
+                if (got[i] === {1'b0, 8'h2C}) begin
+                    if (first < 0) first = i;
+                    frames++;
+                end
+            if (first < 0 || got.size() < first + 33) begin
+                $error("camera live view: %0d LCD bytes, RAMWR at %0d", got.size(), first); errors++;
+            end
+            else begin
+                for (int i = first + 1; i <= first + 32; i++)
+                    if (got[i][8] !== 1'b1) begin $error("camera pixel byte %0d sent as a command", i); errors++; break; end
+            end
+            if (q[31:16] < 2 || frames < 2) begin
+                $error("camera live view: %0d LCD frames counted, %0d RAMWR seen", q[31:16], frames); errors++;
+            end
+            $display("[%0t] camera live view: %0d frames to the LCD (%0d LCD bytes)", $time, q[31:16], got.size());
+        end
+        // capture a 320x5 test-pattern frame into the ESP link's downscaler: 2 CNN rows
+        wb_xfer_abs(1, 32'h0006_000C, {4'h0, 12'd5, 4'h0, 12'd320}, q);	// SIZE 320x5
+        wb_xfer_abs(1, 32'h0006_0000, 32'h810, q);	// CTRL: TEST + DS_OWN
+        wb_xfer_abs(1, 32'h0004_0040, 32'h1, q);	// ESP DSCTRL: EN (restart)
+        wb_xfer_abs(1, 32'h0006_0004, 32'h1F_0000, q);	// clear sticky status
+        wb_xfer_abs(1, 32'h0006_0008, 32'h2, q);	// CAPTURE: DS
+        begin
+            int t = 0;
+            do begin wb_xfer_abs(0, 32'h0006_0004, 0, q); t++; end while (!q[16] && t < 20000);
+            if (!q[16] || (q & 32'h000E_0000)) begin $error("camera capture status %h", q); errors++; end
+        end
+        // the downscaler's pipeline ends a few clocks after the last camera pixel
+        for (int i = 0; i < 20; i++) begin
+            wb_xfer_abs(0, 32'h0004_0044, 0, q);	// ESP DSCOUNT
+            if (q >= 192) break;
+        end
+        if (q !== 32'd192) begin $error("downscaler got %0d words from the camera, expected 192", q); errors++; end
+        $display("[%0t] camera capture to the downscaler: %0d CNN words", $time, q);
+        wb_xfer_abs(1, 32'h0004_0040, 32'h0, q);
+        wb_xfer_abs(1, 32'h0006_0000, 32'h4, q);	// CTRL back to its reset value
 
         if (errors == 0) $display("*** TEST PASSED ***");
         else             $display("*** TEST FAILED: %0d errors ***", errors);

@@ -19,14 +19,14 @@ Power on
              ├─ reads the application image from flash 0x0080_0000
              ├─ checks its header and CRC-32s, copies it into DDR2
              └─ writes the app's vectors and jumps to it
-                 └─ the FreeRTOS app (ddr2_test) runs as it does from Vitis
+                 └─ the FreeRTOS app (software_CNN) runs as it does from Vitis
 ```
 
 There are two programs, each built on its own Vitis domain:
 
-| | Bootloader `flash_boot` | Application `ddr2_test` |
+| | Bootloader `flash_boot` | Application `software_CNN` |
 |---|---|---|
-| Source | `sw/apps/flash_bootloader.c` | `sw/apps/test_mbwb_esp_image_freertos.c` (or any DDR2 app) |
+| Source | `sw/apps/flash_bootloader.c` | `sw/apps/test_mbwb_esp_image_swcnn_freertos.c`, hardware and software CNN (or any DDR2 app, e.g. `ddr2_test`) |
 | Vitis domain | **standalone** | **FreeRTOS** |
 | Runs from | 32 KB local BRAM, merged into the bitstream | DDR2 (`0x8800_0000`) |
 | Stored in flash | inside the bitstream, at `0x0` | app image, at `0x0080_0000` |
@@ -40,7 +40,7 @@ the app's own FreeRTOS.
 | Address | Contents |
 |---|---|
 | `0x0000_0000` | Bitstream with the bootloader (compressed, under 3.8 MB) |
-| `0x0080_0000` | Application image (about 60 KB for `ddr2_test`) |
+| `0x0080_0000` | Application image (about 560 KB for `software_CNN`, 75 KB for `ddr2_test`; up to 8 MB) |
 | rest | unused (erased) |
 
 ### Hardware it relies on
@@ -159,7 +159,7 @@ initial values aren't reloaded. The ESP32 can send images straight away.
 
 | What changed | Rebuild | Program |
 |---|---|---|
-| Application code only (`sw/apps/…`, drivers) | `ddr2_test` in Vitis, then `source scripts/make_flash_mcs.tcl` | `flash_app_only.mcs` |
+| Application code only (`sw/apps/…`, drivers) | `software_CNN` in Vitis, then `source scripts/make_flash_mcs.tcl` | `flash_app_only.mcs` |
 | Bootloader (`flash_bootloader.c`) | `flash_boot` in Vitis, then the script | `flash_full.mcs` |
 | HDL, constraints or block design | Full setup steps 1–4, then the script | `flash_full.mcs` |
 
@@ -182,7 +182,7 @@ To go back to JTAG-only use, move JP1 back to JTAG. Nothing needs erasing.
 ## Script options
 
 `scripts/make_flash_mcs.tcl` uses `flash_boot/build/flash_boot.elf` and
-`ddr2_test/build/ddr2_test.elf` by default. To use other ELFs:
+`software_CNN/build/software_CNN.elf` by default (it was `ddr2_test` until 2026-12-03). To use other ELFs:
 
 ```tcl
 set flash_boot_elf C:/path/to/bootloader.elf
@@ -206,11 +206,14 @@ The script needs `updatemem` (part of Vivado) and Python 3 on `PATH`.
 | Boots after PROG, but not after a power cycle (blank screen) | Seen on this board, not yet resolved. Check the DONE LED after power-on. **Off:** the FPGA didn't configure. Retry with Vivado Hardware Manager and Vitis disconnected, or powered from a USB charger, since a connected `hw_server` can interrupt configuration at power-up. **On:** open the terminal and try an ESP32 upload; if the app answers, only the LCD failed on the cold start (start-up timing). No `[boot]` output is visible after a power cycle either way: the USB-UART's COM port only reappears after the boot has finished. |
 | Nothing on the UART after power-on; DONE LED off | Bitstream not loaded from flash. Check JP1 = QSPI, that `flash_full.mcs` was programmed and verified, and that the configuration memory part matches the board's chip |
 | DONE LED on, no `[boot]` output | The bitstream doesn't contain the bootloader. Program `flash_full.mcs`, not the plain `.bit` from `impl_1`. Also check the terminal is set to 115200 baud |
+| `flash read error (header)` right after the JEDEC ID | Fixed 2026-12-03 in `flash_bootloader.c`. Bytes written to the QSPI TX FIFO straight after a FIFO reset were lost (the reset crosses into the 50 MHz SPI clock domain), so the address byte was taken as the command (status CMD_ERR). It appeared when the SmartConnect was replaced with the faster AXI Interconnect. The bootloader now waits for the FIFOs to empty after a reset and checks the TX FIFO count before each transfer. Rebuild `flash_boot` and program `flash_full.mcs` |
 | `no response from the QSPI flash` | Flash link problem: check the AXI Quad SPI settings, that STARTUP is enabled, that `spi_clk` is connected, the IOBUFs in the top level, and the QSPI pins in the XDC |
 | `no application image in flash (bad magic)` | The app region is empty or at the wrong offset: program `flash_full.mcs` or `flash_app_only.mcs` |
 | `header CRC mismatch` / `segment CRC mismatch` | Flash contents corrupt or partly written: reprogram with *Verify* ticked. If it keeps happening, the flash link may be marginal; the SPI clock is 25 MHz and could be lowered |
 | `segment load address outside vectors / DDR2` | The ELF isn't a DDR2 app (for example a standalone app linked into BRAM). The script reports this too |
 | `[boot] starting application`, then nothing | The app was built for different hardware. Rebuild it against the platform from the same `.xsa` as the bitstream |
+| The Tcl console reports `updatemem failed`, but updatemem printed no error | Seen 2026-12-03 when the script was sourced from the Vivado GUI (the same command worked from a terminal). Run it in batch mode from the project folder: `vivado -mode batch -nojournal -nolog -source scripts/make_flash_mcs.tcl` |
+| Blank screen, no UART output to go on | Check over JTAG with `xsdb`: `connect`, `targets -set -filter {name =~ "MicroBlaze #0*"}`, `stop`, `rrd pc`. A PC below `0x8000` means the CPU is still in the bootloader; a breakpoint on `halt` (`bpadd -addr <halt address from mb-nm>`) followed by `rrd r5` gives the address of the error message. `con` resumes |
 | Vitis/JTAG runs fine but flash boot doesn't | The app in flash is old: rerun the script after every rebuild and program the new `.mcs` |
 
 ## Files

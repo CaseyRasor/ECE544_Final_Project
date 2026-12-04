@@ -87,7 +87,9 @@
 #define CR_INHIBIT          (1U << 8)
 #define CR_IDLE             (CR_SPE | CR_MASTER | CR_MANUAL_SS | CR_INHIBIT)
 
+#define QSPI_TXOCC          0x74U           /* TX FIFO occupancy - 1 */
 #define SR_RX_EMPTY         (1U << 0)
+#define SR_TX_EMPTY         (1U << 2)
 #define SR_CMD_ERR          (1U << 10)
 
 #define QSPI_FIFO_DEPTH     256U
@@ -139,12 +141,29 @@ static void halt(const char *why)
 
 /* ---------------- QSPI flash ---------------- */
 
+/*
+ * The FIFO resets cross into the ext_spi_clk domain and take a few clocks.
+ * Bytes written to DTR before the reset has finished can be lost; the core
+ * then takes the next byte as the command and sets CMD_ERR.  Behind the old
+ * AXI SmartConnect every register access was slow enough to hide this; the
+ * AXI Interconnect (2026-12-03) is fast enough to hit it.  Wait for both
+ * FIFOs to read empty, then a little longer.
+ */
+static void qspi_settle(void)
+{
+    for (u32 i = 0; i < 1000U; i++)
+        if ((qspi_rd(QSPI_SR) & (SR_RX_EMPTY | SR_TX_EMPTY)) == (SR_RX_EMPTY | SR_TX_EMPTY)) break;
+    for (volatile u32 i = 0; i < 64U; i++) { }
+}
+
 static void qspi_init(void)
 {
-    qspi_wr(QSPI_SRR, 0x0AU);                   /* reset the core */
+    qspi_wr(QSPI_SRR, 0x0AU);                   /* reset the core (16 AXI clocks) */
+    for (volatile u32 i = 0; i < 64U; i++) { }
     qspi_wr(QSPI_DGIER, 0U);                    /* polled: no interrupts */
     qspi_wr(QSPI_SSR, 0xFFFFFFFFU);             /* no slave selected */
     qspi_wr(QSPI_CR, CR_IDLE | CR_TXFIFO_RST | CR_RXFIFO_RST);
+    qspi_settle();
 }
 
 /*
@@ -158,8 +177,12 @@ static bool qspi_xfer(const u8 *tx, u32 ntx, volatile u8 *rx, u32 nrx)
     u32 sent, got = 0, idle = 0;
 
     qspi_wr(QSPI_CR, CR_IDLE | CR_TXFIFO_RST | CR_RXFIFO_RST);
+    qspi_settle();
     for (sent = 0; sent < ntx; sent++) qspi_wr(QSPI_DTR, tx[sent]);
     for (; sent < total; sent++)       qspi_wr(QSPI_DTR, 0U);
+    /* Every byte must be in the TX FIFO before the transfer starts
+     * (TXOCC = entries - 1). */
+    if (qspi_rd(QSPI_TXOCC) != total - 1U) return false;
 
     qspi_wr(QSPI_SSR, ~1U);                     /* select the flash (slave 0) */
     qspi_wr(QSPI_CR, CR_IDLE & ~CR_INHIBIT);    /* start shifting */

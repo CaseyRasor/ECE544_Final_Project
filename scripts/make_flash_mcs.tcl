@@ -14,7 +14,7 @@
 #   or a shell:          vivado -mode batch -source scripts/make_flash_mcs.tcl
 # Optional overrides (set before sourcing, or -tclargs boot_elf app_elf):
 #   flash_boot_elf  bootloader ELF   (default: flash_boot/build/flash_boot.elf)
-#   flash_app_elf   application ELF  (default: ddr2_test/build/ddr2_test.elf)
+#   flash_app_elf   application ELF  (default: software_CNN/build/software_CNN.elf)
 #
 # Outputs in flash/:
 #   mbc_wb_nexys4DDR_boot.bit  bitstream with the bootloader in BRAM
@@ -37,7 +37,7 @@ if {[llength $argv] >= 2} {
     set flash_app_elf  [lindex $argv 1]
 }
 if {![info exists flash_boot_elf]} { set flash_boot_elf [file join $proj_dir flash_boot build flash_boot.elf] }
-if {![info exists flash_app_elf]}  { set flash_app_elf  [file join $proj_dir ddr2_test build ddr2_test.elf] }
+if {![info exists flash_app_elf]}  { set flash_app_elf  [file join $proj_dir software_CNN build software_CNN.elf] }
 # Use the overrides once: a later source in the same Vivado session starts
 # from the defaults again instead of reusing these paths.
 set boot_elf $flash_boot_elf

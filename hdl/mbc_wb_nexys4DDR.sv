@@ -24,6 +24,10 @@
  * the block design, quad mode, SCK = 50 MHz / 2 = 25 MHz.  SCK is the configuration clock
  * pin (CCLK), which the IP drives through its internal STARTUPE2, so it has no port here.
  * The bootloader in local BRAM uses it to copy the application from flash to DDR2.
+ *
+ * OV5640 camera (Waveshare OV5640 Camera Board (B), wb_camera in region 6) on Pmods
+ * JC (D0-D7) and JD (VSYNC, HREF, SIOC, SIOD, RESET, PWDN, XCLK, PCLK).  SIOC, SIOD
+ * and RESET are open drain (pulled up on the camera board); PWDN and XCLK are driven.
  */
  // SPDX-License-Identifier: MIT
  
@@ -78,6 +82,17 @@ module mbc_wb_nexys4DDR (
     input  wire		ESP_IO2,	// ESP32 -> FPGA quad IO2 (ESP32 WP)
     input  wire		ESP_IO3,	// ESP32 -> FPGA quad IO3 (ESP32 HD)
     output wire		ESP_ATTN,	// FPGA -> ESP32 attention request
+
+    // OV5640 camera (Pmod headers JC and JD)
+    input  wire		CAM_PCLK,	// pixel clock (sampled, not used as a clock)
+    input  wire		CAM_VSYNC,
+    input  wire		CAM_HREF,
+    input  wire [7:0]	CAM_D,		// board D0-D7 = sensor Y2-Y9
+    output wire		CAM_XCLK,	// camera master clock (no oscillator on the board)
+    output wire		CAM_PWDN,	// high = power down
+    inout  wire		CAM_RESETN,	// open drain, 4.7k pull-up + RC on the board
+    inout  wire		CAM_SIOC,	// SCCB clock, open drain, 4.7k pull-up on the board
+    inout  wire		CAM_SIOD,	// SCCB data, open drain, 4.7k pull-up on the board
 
     // UART
     output wire        UART_RXD_OUT,
@@ -166,6 +181,7 @@ module mbc_wb_nexys4DDR (
     wire       dp_raw;    // decimal point
     wire [7:0] an_raw;    // 8 anodes for 8 digits
     wire       esp_miso_out, esp_miso_oe;	// ESP_MISO tri-state (quad SPI)
+    wire       cam_reset_low, cam_sioc_low, cam_siod_low;	// camera open-drain pins
     
     // 7‑segment raw signals from wb_subsystem
     // an_raw[7:4] → D0_AN (upper display) or upper digits for Nexys4 DDR
@@ -330,6 +346,18 @@ module mbc_wb_nexys4DDR (
 	.ESP_IO3(ESP_IO3),
 	.ESP_ATTN(ESP_ATTN),
 
+	// OV5640 camera
+	.CAM_PCLK(CAM_PCLK),
+	.CAM_VSYNC(CAM_VSYNC),
+	.CAM_HREF(CAM_HREF),
+	.CAM_D(CAM_D),
+	.CAM_XCLK(CAM_XCLK),
+	.CAM_PWDN(CAM_PWDN),
+	.CAM_RESET_LOW(cam_reset_low),
+	.CAM_SIOC_LOW(cam_sioc_low),
+	.CAM_SIOD_LOW(cam_siod_low),
+	.CAM_SIOD(CAM_SIOD),
+
     	// debug outputs
     	.wb_debug()		// normally unconnected
    );      
@@ -337,6 +365,11 @@ module mbc_wb_nexys4DDR (
     // ESP32 MISO is bidirectional: the FPGA drives it, except during a quad
     // write, when it is the ESP32's IO1 data line (wb_esp_spi v2.0).
     assign ESP_MISO = esp_miso_oe ? esp_miso_out : 1'bz;
+
+    // Camera open-drain lines: pull low or release to the camera board's pull-ups.
+    assign CAM_RESETN = cam_reset_low ? 1'b0 : 1'bz;
+    assign CAM_SIOC   = cam_sioc_low  ? 1'b0 : 1'bz;
+    assign CAM_SIOD   = cam_siod_low  ? 1'b0 : 1'bz;
 
 endmodule: mbc_wb_nexys4DDR
 

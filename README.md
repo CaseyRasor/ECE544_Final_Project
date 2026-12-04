@@ -6,7 +6,9 @@ A MicroBlaze system on a **Nexys A7-100T** with custom Wishbone peripherals:
 - an **SPI link to an ESP32-S3** (ESP32 is the SPI master), which acts as a Wi-Fi co-processor.
   The earlier UART version of the link is kept in `hdl/esp32_uart/` for reuse;
 - a **MobileNetV1-0.25 CNN accelerator** (int8, 128×128 RGB input, classes bird / cat / dog / horse),
-  from the `Verilog-MobileNet` submodule.
+  from the `Verilog-MobileNet` submodule;
+- an **OV5640 camera** interface (`hdl/camera/`, Pmods JC/JD): live view straight to the LCD and
+  one-button capture into the CNN. Written and simulated before the camera arrived; **not yet tried on the board**.
 
 **End goal:** the ESP32 receives animal images over Wi-Fi and sends them to the FPGA. A CNN on the FPGA classifies each image, and the result goes back to the ESP32 and is shown on the LCD.
 
@@ -22,7 +24,7 @@ A MicroBlaze system on a **Nexys A7-100T** with custom Wishbone peripherals:
 - The routed 128×128 design uses 111 of 135 BRAM tiles and meets timing at 150 MHz with 0.332 ns of setup slack.
 - **With the JPEG decoder** (2026-12-03): the AXI SmartConnect was replaced with classic AXI Interconnects and the unused AXI GPIO removed (`scripts/swap_smartconnect.tcl`). LUTs went from 59,700 (94%) to **45,934 (72%)**, with BRAM 127/135 and DSP 230/240. The routed design meets timing (WNS +0.006 ns).
 - LCD, SPI link, text echo and bulk/CRC tests all work on hardware.
-- **Standalone boot from the QSPI flash** works when the FPGA is reconfigured with PROG: the bootloader loads the app from flash and it runs with no PC. A cold power-on currently leaves a blank screen until PROG is pressed (under investigation, see *Open items*). See [docs/flash-boot.md](docs/flash-boot.md).
+- **Standalone boot from the QSPI flash** works when the FPGA is reconfigured with PROG: the bootloader loads the app (now `software_CNN`, hardware + software CNN) from flash and it runs with no PC. A bootloader timing bug exposed by the interconnect swap was fixed on 2026-12-03. A cold power-on had left a blank screen until PROG; retest with the fixed bootloader (see *Open items*). See [docs/flash-boot.md](docs/flash-boot.md).
 
 ```
  phone / laptop ──Wi-Fi (HTTP)──► ESP32 ──quad SPI (Pmod JB)──► wb_esp_spi ┐  (CRC-32 + 320→128 downscale
@@ -56,6 +58,7 @@ The Wi-Fi upload from the browser to the ESP32 comes before this and is not time
 | `hdl/lcd/` | `wb_lcd` registers, `lcd_spi_engine` (custom SPI, not Xilinx IP), `lcd_fifo` (BRAM FIFO, also used by both ESP32 peripherals) |
 | `hdl/esp32_spi/` | **In the build.** `wb_esp_spi` v2.2 (SPI slave, 4 KB RX / 1 KB TX FIFOs, 8-byte header protocol, mailbox, ATTN, IRQ, quad writes, hardware CRC-32, RGB565 pixel-pair reads, JPEG mode), `esp_spi_slave` (mode-0 byte engine, single-line and quad receive) and `esp_downscale` (320×320 → 128×128 area filter streamed to the CNN input using distributed RAM). The protocol is documented at the top of `wb_esp_spi.sv`. |
 | `hdl/jpeg/` | Hardware JPEG decoder: `jpeg_rx` (front end), `jpeg_raster` (16-row strips → row-order RGB565) and `core_jpeg/` (ultraembedded `core_jpeg`, Apache-2.0, with the local changes listed in its `README.md`). Baseline, YCbCr 4:2:0, no restart markers. |
+| `hdl/camera/` | **Camera (not yet on the board).** `wb_camera` (Wishbone region 6: registers, capture/live-view control, 4 KB pixel FIFO), `cam_dvp_rx` (oversamples PCLK/VSYNC/HREF/D[7:0] at 100 MHz, pairs bytes into RGB565), `cam_sccb` (SCCB master, 16-bit register addresses, open-drain), `cam_testpattern` (moving colour bars that stand in for a camera). The register map is in `MBWB_HW.h` (`MBWB_CAM_*`). |
 | `hdl/esp32_uart/` | **Not in the build** (kept for reuse). `wb_esp` (UART with 4 KB RX / 1 KB TX FIFOs, RTS/CTS, IRQ), `esp_uart_rx`, `esp_uart_tx` |
 | `Verilog-MobileNet/` | **Git submodule** (teammate's CNN). `rtl/` (`wb_cnn`, `cnn_core`, `cnn_ram`, `cnn_weights`, `generated/` weight ROM, qparams and bias tables), plus `docs/` (`rtl-implementation.md` describes the 8-lane engine), training code and the model bundle |
 | `hdl/boardio/`, `hdl/sevenseg/`, `hdl/cdc/` | Board switches, buttons, LEDs; seven-segment display; reset synchronizer |
@@ -64,7 +67,7 @@ The Wi-Fi upload from the browser to the ESP32 comes before this and is not time
 | `final_project.xpr` | Vivado project. It references `hdl/`, `constraints/` and the CNN RTL in place. |
 | `final_project.srcs/` | Block design `mbc_wb_embsys.bd` (MicroBlaze, INTC, timers, UART Lite, AXI→WB bridge, MIG for DDR2, AXI Quad SPI for the flash, two AXI Interconnects: `periph_ic` and `mem_ic`) and the IP `.xci` files |
 | `mbc_wb_nexys4DDR.xsa` | Exported hardware, bitstream included. Build the Vitis platform from this. |
-| `sw/mbc_wb_drivers/` | C drivers: `MBWB_HW.h` (address map, register bits), `MBWB_LCD`, `MBWB_ESPSPI` (SPI link), `MBWB_CNN.h` (header-only), `MBWB_ESP` (UART link), `MBWB_BIO`, `MBWB_SSEG` |
+| `sw/mbc_wb_drivers/` | C drivers: `MBWB_HW.h` (address map, register bits), `MBWB_LCD`, `MBWB_ESPSPI` (SPI link), `MBWB_CNN.h` (header-only), `MBWB_ESP` (UART link), `MBWB_BIO`, `MBWB_SSEG`, `MBWB_CAM` (camera peripheral) with `MBWB_CAM_OV5640.c` (OV5640 setup, zoom, frame timing) |
 | `sw/apps/` | Test applications (see *MicroBlaze software* below), `cnn_test_images.h` (CNN reference fixtures), and the software CNN: `sw_cnn.c/.h` (plain C99, bit-exact with the hardware) and the generated `sw_cnn_model.c/.h` |
 | `scripts/` | `make_cnn_test_images.py` (regenerates `cnn_test_images.h`, no TensorFlow needed); `make_esp_images.py` (photos → 320×320 RGB565 for the ESP32); `make_flash_app_image.py` and `make_flash_mcs.tcl` (QSPI flash image for standalone boot, see [docs/flash-boot.md](docs/flash-boot.md)); `gen_sw_cnn_model.py` (regenerates `sw_cnn_model.c/.h`) and `check_sw_cnn.py` (compiles `sw_cnn.c` on the PC and checks it bit-exact); `swap_smartconnect.tcl` (the block-design interconnect swap, already applied) |
 | `animal pics/` | Source photos for the ESP32 test images (file name starts with the class, e.g. `cat 2.jpg`) |
@@ -73,7 +76,9 @@ The Wi-Fi upload from the browser to the ESP32 comes before this and is not time
 | `PlatformIO/ESP32-image-uploader/` | **Wi-Fi uploader** (teammate's project, Arduino + Svelte web app; copied into this repository from https://github.com/jvandag/ESP32-image-uploader, with the `esp32s3_n16r8` environment added). The ESP32 hosts a web page; a photo chosen in the browser is cropped, converted to 320×320 RGB565 or RGB888 and forwarded to the FPGA over the same SPI link. Has a Feather ESP32 V2 environment (default) and an `esp32s3_n16r8` environment for this project's board. See *ESP32 Wi-Fi uploader* below and its own `README.md`. |
 | `PlatformIO/ESP32-standalone-cnn/` | **Software comparison**: the same int8 CNN (`model.tflite`) on an ESP32-S3 alone, with TensorFlow Lite Micro and ESP-NN on both cores (plain ESP-IDF), plus an ESP-DL build for comparison. Serves the uploader's web page, classifies each upload and prints receive / downscale / CNN times. Boot self-test checks the 5 reference images against the TFLite/FPGA scores. See its `README.md`. |
 | `PlatformIO/ESP32_bridge/` | ESP32-S3 firmware (ESP-IDF): bridges the USB serial console (UART0) to the FPGA over SPI2 and sends the embedded test images. `src/fpga_link.{h,c}` is the SPI-master link driver; `images/` holds the generated `images.bin`, `esp_images.h` and PNG previews; `legacy_uart/main_uart.c` is the old UART firmware (not built). |
-| `docs/` | Project proposal, session logs, [`flash-boot.md`](docs/flash-boot.md) (standalone boot from the QSPI flash) and [`camera-mode-plan.md`](docs/camera-mode-plan.md) (planned OV5640 camera mode) |
+| `docs/` | Project proposal, session logs, [`flash-boot.md`](docs/flash-boot.md) (standalone boot from the QSPI flash) and [`camera-mode-plan.md`](docs/camera-mode-plan.md) (OV5640 camera mode: design, wiring, bring-up) |
+| `camera_app/`, `software_CNN/`, ... | Vitis components (`vitis-comp.json`, `src/UserConfig.cmake` listing the sources in `sw/`). `camera_app` builds `test_mbwb_camera_freertos.c`. |
+| `camera_datasheets/` | Waveshare OV5640 Camera Board (B) schematic, manual and example code (local only, not in git: 21 MB of vendor files) |
 | `flash/` | Generated by `scripts/make_flash_mcs.tcl`: bitstream with the bootloader, app image, `.mcs` files. Not source. |
 
 ## Hardware
@@ -89,7 +94,8 @@ The bridge occupies **0x8000_0000 – 0x8007_FFFF**. Each region is 64 KB, selec
 | 3 | 0x8003_0000 | LCD | `wb_irq1` → 3 |
 | 4 | 0x8004_0000 | ESP32 SPI link (`ESPI` ID; the UART version reads `ES32`) | `wb_irq2` → 5 |
 | 5 | 0x8005_0000 | MobileNet CNN (ID `0x434E4E34`, "CNN4") | `wb_irq3` → 6 |
-| 6–7 | 0x8006_0000+ | Free (error slave) | — |
+| 6 | 0x8006_0000 | OV5640 camera (ID `0x43414D35`, "CAM5"), polled | — |
+| 7 | 0x8007_0000 | Free (error slave) | — |
 
 Other INTC inputs: 0 and 1 are the AXI timers, 4 is the UART Lite. Inputs 2–5 are rising-edge triggered; input 6 (CNN) is **level-high** (`C_KIND_OF_INTR = 0xFFFFFFBC`).
 
@@ -107,7 +113,17 @@ AXI peripherals in the block design:
 | 0x44A0_0000 | AXI Quad SPI (QSPI configuration flash, see [docs/flash-boot.md](docs/flash-boot.md)) |
 | 0x8800_0000 | DDR2, 128 MB (program memory, cached) |
 
-**BRAM:** 80.5 of 135 tiles in the DDR2 build, measured before the AXI Quad SPI was added. Most of it is the CNN weight ROM; program memory moved to DDR2. Images are still streamed rather than stored.
+**BRAM:** 127 of 135 tiles in the 2026-12-03 build. Most of it is the CNN weight ROM; program memory moved to DDR2.
+
+**Why the apps must run from DDR2:** the chip's 135 BRAM tiles hold at most 540 KB as 32-bit memory, and MicroBlaze local memory must be a power of two (512 KB max, 128 tiles). The apps are larger than that:
+
+| App | Code + constants | Zeroed RAM | Total |
+|---|---|---|---|
+| `ddr2_test` (hardware CNN) | 73 KB | 335 KB | 408 KB |
+| `software_CNN` | 559 KB | 515 KB | 1,075 KB |
+| `camera_app` | 574 KB | 515 KB | 1,090 KB |
+
+The largest pieces are the 5 self-test images (240 KB), the software CNN's weights and tables (230 KB), the 320×320 frame buffer (200 KB) and the software CNN's activation buffers (128 KB). Even a software-only build trimmed to the minimum (no test images, no frame buffer) is about 500 KB, which would take all 128 tiles of a 512 KB local memory and leave too few for the peripherals' FIFOs. The hardware-CNN app alone would fit in 256 KB without the frame buffer, but 64 tiles plus the CNN's 102 is more than 135.
 
 To add a peripheral:
 1. Add a slave port to `wb_mux.sv`. Its header has the steps.
@@ -134,6 +150,21 @@ The LCD uses a 2x5 connector over Pmod JA pins 2–4 / 8–10 plus VCC/GND. The 
 The LCD's MISO pin is not connected. GPIO9–14 are the ESP32-S3's SPI2 IO_MUX pins (fastest path): if any SPI pin is elsewhere, ESP-IDF routes the whole port through the GPIO matrix, whose input delay eats into the 20 MHz MISO timing. SPI mode 0, MSB first, 20 MHz (receiver handles up to 25 MHz; the bridge still uses 10 MHz).
 
 **Quad writes (wb_esp_spi v2.0):** image data can go out on four lines (MOSI, MISO, IO2, IO3) at 2 clocks per byte, 4× the single-line rate (10 MB/s at 20 MHz). Command byte `0x81` on MOSI, then the payload, no header; the FPGA releases MISO for the transaction. Status polls, replies and the mailbox stay single-line, full duplex. The FPGA offers quad with user-status bit `0x0010` (SW6 down). ATTN moved from JB2 to JB1 for this; the uploader does not use it.
+
+**Camera (OV5640 board, 2x9 header) on Pmods JC and JD**, 3.3 V and GND from both Pmods. **Before wiring, measure header pin 18 (PWDN) to GND**: if it reads ~0 Ω, resistor R7 is fitted, which is fine (the FPGA never drives PWDN high), but note it.
+
+| Camera | Pmod | FPGA | | Camera | Pmod | FPGA |
+|---|---|---|---|---|---|---|
+| D0 | JC1 | K1 | | VSYNC | JD1 | H4 |
+| D1 | JC2 | F6 | | HREF | JD2 | H1 |
+| D2 | JC3 | J2 | | SIOC | JD3 | G1 |
+| D3 | JC4 | G6 | | SIOD | JD4 | G3 |
+| D4 | JC7 | E7 | | RESET | JD7 | H2 |
+| D5 | JC8 | J3 | | PWDN | JD8 | G4 |
+| D6 | JC9 | J4 | | XCLK (25 MHz out) | JD9 | G2 |
+| D7 | JC10 | E6 | | PCLK | JD10 | F3 |
+
+Keep the wires short (< 10 cm). SIOC/SIOD are open-drain (the board has the pull-ups).
 
 The UART link used the same JB pins: JB3 `ESP_RTS_N` ↔ GPIO4, JB9 `ESP_CTS_N` ↔ GPIO5, JB4 `ESP_TXD` ↔ GPIO6, JB10 `ESP_RXD` ↔ GPIO7.
 
@@ -197,6 +228,7 @@ Platforms and applications aren't in the repo; create them from the sources:
 |---|---|---|
 | `test_mbwb_esp_image_freertos.c` | FreeRTOS | **Main demo** (Vitis app `ddr2_test`). Receives images from the Wi-Fi uploader (RGB565 or RGB888) or the bridge firmware (`/img all`, RGB565), buffers them in DDR2 (or streams them onto the LCD), classifies them with the CNN, and shows the class, PASS/FAIL against the expected class, the scores and the end-to-end time. Holds each result for 3 s (`IMAGE_HOLD_MS`). The console prints a receive / CNN timing breakdown; the seven-segment display shows the CNN and receive times. Switches 0–8 turn individual speed-ups off for the demo (see *Demo switches*). The console also prints how the ESP32 paced the image (`link: N SPI transactions, kbit/s`). |
 | `test_mbwb_esp_image_swcnn_freertos.c` | FreeRTOS | **Software CNN comparison** (Vitis app `software_CNN`). The main demo plus **SW0**, which picks the hardware CNN or the software CNN (`sw_cnn.c`). The other switches move up one. Sources: this file, `sw_cnn.c`, `sw_cnn_model.c` and the drivers. Build at `-O2` on the DDR2 platform. See *Software CNN switch*. |
+| `test_mbwb_camera_freertos.c` | FreeRTOS | **Camera mode** (Vitis app `camera_app`). The software-CNN app plus **SW15**, which picks Wi-Fi images or the OV5640 camera. See *Camera mode* below. Sources: this file, `sw_cnn.c`, `sw_cnn_model.c` and all the drivers including `MBWB_CAM.c` and `MBWB_CAM_OV5640.c`. Needs a bitstream with `wb_camera`. |
 | `test_mbwb_cnn_freertos.c` | FreeRTOS | CNN self-test: ID, weight-ROM CRC, the 5 images from `cnn_test_images.h` in polling and interrupt mode against the TFLite reference scores. Shows each image and its result on the LCD. Expects the 8-lane core (420,695 cycles, ROM CRC `0xd4492aeb`). |
 | `flash_bootloader.c` | standalone | Not a test: the QSPI flash bootloader (Vitis app `flash_boot`, linked into local BRAM with `flash_bootloader_lscript.ld`). See [docs/flash-boot.md](docs/flash-boot.md). |
 | `test_mbwb_espspi_lcd.c` | standalone | Link echo and bulk test, with each message drawn on the LCD |
@@ -279,6 +311,20 @@ At start-up the app runs the 5 built-in test images through the software CNN bef
 
 > **Vitis:** create the component on `ddr2_final_platform`. If a component is deleted and recreated under the same name, Vitis may keep retargeting it to the old platform until Vitis is restarted. Check that the build's `Compiler Flags` start with `-mxl-barrel-shift`.
 
+#### Camera mode (`test_mbwb_camera_freertos.c`, Vitis app `camera_app`)
+**SW15 up** switches to the camera; down is the software-CNN app exactly as above (SW0 still picks the CNN in both modes).
+
+| Control | Camera mode |
+|---|---|
+| (none) | Live view: the centre of the sensor, scaled to 320×320, streams from `wb_camera` straight into the LCD FIFO, ~25 fps |
+| BTNC | Capture: the next whole frame goes to the LCD (frozen there) and to the downscaler at the same time, so the CNN classifies exactly the picture on screen. The result appears as for Wi-Fi images, with no expected class |
+| BTNU | Back to live view (also automatic after 5 s) |
+| BTNL / BTNR | Zoom out / in (5 steps: a 1936 to 640 sensor-pixel square scaled to 320×320) |
+| BTND | Camera measurements on the console (PCLK, frame and line times, LCD frames sent / cut / skipped) |
+| SW2 | LCD SPI clock: down 50 MHz (~25 fps), up 25 MHz (~12 fps, zoom up to step 3) if the LCD module misbehaves at 50 MHz |
+
+Without a camera (no SCCB answer) the peripheral's built-in colour bars stand in for it, so live view, capture and the CNN path can be tried. Wi-Fi uploads are refused in camera mode (`IMAGE error camera mode`). Bring-up steps are in [docs/camera-mode-plan.md](docs/camera-mode-plan.md).
+
 #### 3b. Wi-Fi uploader (`ESP32-image-uploader`)
 A web page hosted on the ESP32 (LittleFS) lets you choose a photo, select the expected animal, crop a square and pick JPEG (with a quality slider), 16-bit or 24-bit colour. JPEGs are encoded by the page itself as baseline 4:2:0, the format the FPGA decoder handles. The browser converts the image to 320×320 raw pixels; the ESP32 buffers it in PSRAM and forwards it over SPI. The page reports success once the FPGA's byte count and CRC-32 match. The classification appears on the LCD and in the ESP32 serial monitor.
 
@@ -337,6 +383,13 @@ Run `sim\run_sim.bat` (full Wishbone subsystem with the CNN, using the fast weig
 - `tb_wb_esp_spi`: 18 tests (test 18: JPEG mode, with file bytes already in the RX FIFO when it starts), including an SCLK sweep from 10 to 24 MHz, quad writes at 10/20/24 MHz with a check that the FPGA and the ESP32 never drive IO1 at the same time, the hardware CRC, `ESP_RXPIX32` and `ESP_RXPIX888` (including a full RGB888 row), and the downscaler's CNN words for one block row of RGB565 and RGB888.
 - `tb_esp_downscale`: whole 320×320 images (random, white, black; both depths), bit-exact against a model of the MicroBlaze downscale.
 
+`run_sim.bat` also checks the camera's wiring inside `wb_subsystem` (ID, live view into the LCD, capture into the downscaler). The camera has its own tests:
+- `sim\camera\run_sim_camera.bat`: `tb_wb_camera`, 13 tests against a behavioural OV5640 (`ov5640_model.sv`: SCCB registers, DVP timing with both sync polarities): reset values, XCLK, SCCB, frame measurements, pixel-FIFO capture, the test pattern pixel by pixel, sync polarities and byte swap, short-line size error, a full 320×320 frame into the pixel FIFO and the downscaler (every CNN word checked), live view, capture while live (the LCD freezes on the classified frame), a camera faster than the LCD, and CPU LCD writes after live view.
+- `sim\camera\drv_test\run_drv_test.bat`: compiles `MBWB_CAM.c` and `MBWB_CAM_OV5640.c` on the PC against a register model and checks the init sequence, zoom/timing maths and frame rates.
+- `sim\camera\app_test\run_app_test.bat`: compiles the whole camera app on the PC against a model of every peripheral and runs three scenarios (camera, no camera, no peripheral).
+
+These need the Vitis MinGW gcc (`C:\AMDDesignTools\2026.1\Vitis\tps\mingw\10.0.0\win64.o\nt\bin`).
+
 The JPEG decoder has its own runner: `python sim/jpeg/run_jpeg_sim.py` simulates `core_jpeg` on the test JPEGs in `sim/jpeg/images/` and compares every pixel with the Python reference decoder (`--raster` runs `jpeg_rx` instead).
 
 The CNN's own testbench (`Verilog-MobileNet/sim/run.ps1`) loads every second frame through the new hardware stream port and checks it bit-exact against TFLite. Each runs xsim in batch mode and ends with `TEST PASSED`. If Vivado isn't installed in `C:\AMDDesignTools\2026.1`, edit `VIVADO_BIN` at the top of each `.bat` file first.
@@ -344,9 +397,9 @@ The CNN's own testbench (`Verilog-MobileNet/sim/run.ps1`) loads every second fra
 ## Open items
 - **Software CNN times.** The `software_CNN` app runs on the board. Its software time per image, and the speedup over the hardware CNN, are still to be recorded.
 - **JPEG accuracy.** Compare classes and scores at quality 95 and at low quality against raw uploads of the same photos.
-- **Camera mode.** An OV5640 camera on Pmods JC/JD, with live view and a capture button. Planned in [docs/camera-mode-plan.md](docs/camera-mode-plan.md); waiting for the camera board.
+- **Camera mode.** Peripheral, driver and app (`camera_app`) written and simulated on 2026-12-03; waiting for the camera board. Next: add the four `hdl/camera/*.sv` files to the Vivado project, build, try the test bars, then wire the camera (measure PWDN first) and follow the bring-up list in [docs/camera-mode-plan.md](docs/camera-mode-plan.md). LCD SPI at 50 MHz is untested; SW2 falls back to 25 MHz.
 - **Teammate's software-JPEG commit (`7b808e2` on `origin/main`).** It decodes JPEGs on the MicroBlaze (TJpgDec) and makes the uploader a submodule. Pulling it conflicts with the hardware decoder path; it was aborted on 2026-12-03, to be reconciled on a separate branch.
-- **Flash boot on a cold power-on.** Booting from flash works after PROG, but a power cycle leaves a blank screen until PROG is pressed. Next check: is the DONE LED on after power-on? If it's off, retry with Vivado/Vitis disconnected or with a USB charger (a connected `hw_server` can interrupt configuration). If it's on, test whether the app is running with an ESP32 upload (it may be LCD start-up timing). See *Troubleshooting* in [docs/flash-boot.md](docs/flash-boot.md).
+- **Flash boot on a cold power-on.** Booting from flash works after PROG, but a power cycle left a blank screen until PROG was pressed. Retest with the bootloader fixed on 2026-12-03 (QSPI FIFO-reset race): it may have been the same bug. Next check: is the DONE LED on after power-on? If it's off, retry with Vivado/Vitis disconnected or with a USB charger (a connected `hw_server` can interrupt configuration). If it's on, test whether the app is running with an ESP32 upload (it may be LCD start-up timing). See *Troubleshooting* in [docs/flash-boot.md](docs/flash-boot.md).
 - **24-bit (RGB888) uploads end to end.** The FPGA app accepts them, and the hardware CRC and downscaler handle RGB888 in simulation; not yet confirmed on the board (all of today's tests were RGB565).
 - **CNN submodule pointer.** This repository points `Verilog-MobileNet` at commits on the local branch `cnn-speedup`, which aren't in the teammate's repository yet. Don't push this repository until they are, or reset the pointer to `6d0952f`.
 - **Uploader upstream.** `PlatformIO/ESP32-image-uploader` is now a copy inside this repository. Later changes in the teammate's repository have to be copied over by hand, and our `esp32s3_n16r8` changes are not upstream.

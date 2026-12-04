@@ -1,9 +1,61 @@
 # Camera mode plan (OV5640 on Pmod JC/JD)
 
-Status: **plan only, 2026-12-03.** No camera code or HDL exists yet. The camera
+Status: **built and simulated, 2026-12-03; not yet on the board.** The camera
 (Waveshare OV5640 Camera Board (B), fisheye lens, 2x9 header) arrives in a
-few days. Written from a design discussion; everything marked *assumed* must
-be checked against the real board before wiring or powering it.
+few days. The sections below the "What was built" section are the original
+plan; where the build differs, "What was built" wins.
+
+## What was built (2026-12-03)
+
+| Piece | Files | Verified by |
+|---|---|---|
+| Peripheral, Wishbone region 6 (`0x8006_0000`, ID "CAM5", polled, no IRQ) | `hdl/camera/wb_camera.sv`, `cam_dvp_rx.sv`, `cam_sccb.sv`, `cam_testpattern.sv`; ports in `wb_subsystem`, `wb_mux`, top level, XDC | `sim/camera/run_sim_camera.bat` (13 tests, OV5640 model), `sim/run_sim.bat` (system wiring) |
+| LCD / ESP link hooks | `wb_lcd.sv` (external pixel port into the LCD FIFO), `wb_esp_spi.sv` (`CTRL.DS_OWN` hands the downscaler input to the camera) | the same two testbenches, plus the existing ESP SPI testbench |
+| Driver | `MBWB_CAM.h/.c` (peripheral), `MBWB_CAM_OV5640.c` (init tables, zoom, line timing, flash LED, polarity detection); register map in `MBWB_HW.h` | `sim/camera/drv_test/run_drv_test.bat` (PC build against a register model) |
+| App | `sw/apps/test_mbwb_camera_freertos.c`, Vitis component `camera_app/` | mb-gcc build with no warnings; `sim/camera/app_test/run_app_test.bat` (whole app on the PC, 3 scenarios) |
+
+Out-of-context synthesis of `wb_camera` (xc7a100t, 100 MHz): **624 LUTs,
+928 FFs, 1 BRAM36 (pixel FIFO), 0 DSP**, WNS +3.7 ns. The full design had
+8 BRAM tiles free, so it should fit; the routed result is still to be seen.
+
+Design choices that differ from the plan:
+
+- **PWDN is never driven high.** The pin is driven low (camera on) so the
+  board works whether R7 is fitted or not. RESET is driven by the FPGA.
+- **XCLK 25 MHz** (100 MHz / 4, `CLKDIV`). OV5640 PLL: 0x3034=0x18,
+  0x3035=0x21, 0x3036=98, 0x3037=0x13, 0x3108=0x01 → 102 MHz internal,
+  51 MHz pixel clock; DVP PCLK = 102 MHz / 0x3824 (10 → 10.2 MHz).
+- **Line time set through HTS** so one 320-pixel output line takes 116 us
+  (LCD at 50 MHz needs ~109 us): 22-25 fps depending on zoom. With SW2 up
+  (LCD at 25 MHz) lines are 232 us, ~12 fps, zoom limited to step 3.
+- **Zoom** = the sensor square scaled to 320x320: 1936, 1536, 1216, 960,
+  640 pixels (BTNL/BTNR), changed with a group hold so it is glitch-free.
+- **Sync polarity is detected**, not assumed: the driver tries the
+  combinations and keeps the one where the peripheral measures 320x320
+  (`LASTSIZE`).
+- **Built-in test pattern** (moving colour bars, same timing as a camera):
+  used automatically if no OV5640 answers on SCCB, and by the testbenches.
+- Capture goes to the LCD (frozen there) and the downscaler at once. The
+  CPU frame-buffer copy through the pixel FIFO is available (`readPixels`)
+  but the app does not need it: the LCD already shows the classified frame.
+
+### Bring-up checklist (when the camera arrives)
+
+1. **Ohm header pin 18 (PWDN) to pin 2 (GND)** before wiring. Either result
+   is fine with this design; ~0 ohm means R7 is fitted.
+2. Add `hdl/camera/cam_dvp_rx.sv`, `cam_sccb.sv`, `cam_testpattern.sv` and
+   `wb_camera.sv` to the Vivado project; build; check timing and BRAM.
+3. Without the camera: run `camera_app`, SW15 up. The console should say the
+   camera did not answer and show the test bars live on the LCD; BTNC should
+   classify a frame (the result will be meaningless). Try SW2 both ways: if
+   the bars are speckled at 50 MHz, keep SW2 up (25 MHz).
+4. Power off, wire per the table below, power on. The console prints the
+   chip ID (0x5640) and the detected polarity. BTND prints PCLK (~10.2 MHz),
+   frame and line times.
+5. If the picture is upside down or mirrored, change `CAM_FLIP` /
+   `CAM_MIRROR` at the top of the app. Wrong colours: byte order
+   (`MBWB_CAM_CTRL_SWAP_MASK`) or register 0x4300.
+6. Try photos of animals at different zoom steps; compare classes.
 
 The point of the project is what the FPGA can do, so the camera connects to
 the FPGA (not to the ESP32, which stays a Wi-Fi module only).
@@ -77,40 +129,75 @@ uses neither (no frame buffer in BRAM, no multipliers).
 
 ## Hardware: OV5640 board on JC + JD
 
-### Check on the board before wiring (*assumed* values)
+### Board facts (confirmed from `camera_datasheets/`, 2026-12-03)
 
-The Waveshare wiki blocks automated fetches, so these are not confirmed:
+From the Waveshare schematic (`OV5640-Camera-Board-Schematic_(1).pdf`), the
+user manual and Waveshare's STM32 example code:
 
-1. **Header labels** (18 pins). Expected: 3.3V, GND, SIOC, SIOD, VSYNC,
-   HREF, PCLK, XCLK, D2-D9 (or D0-D7), RESET, PWDN.
-2. **Supply and I/O level:** expected 3.3 V in with on-board regulators and
-   3.3 V-compatible I/O. If its I/O supply (DOVDD) is 2.8 V or 1.8 V, the
-   FPGA-driven lines (XCLK, RESET, PWDN, SIOC/SIOD) need series resistors or
-   a level shifter. Camera -> FPGA lines are fine at 2.8 V (LVCMOS33 VIH = 2.0 V).
-3. **On-board oscillator** (e.g. 24 MHz)? If yes, XCLK is not driven and one
-   pin is spare.
-4. **Autofocus?** The AF variant needs a ~4 KB firmware download over SCCB;
-   not needed for a fixed-focus fisheye.
-5. Current: ~150-300 mA active. Take 3.3 V and GND from **both** Pmods.
+1. **I/O is 3.3 V.** DOVDD is tied to 3.3V; on-board LDOs (RT9166A) make
+   2.8 V (AVDD) and 1.5 V (DVDD) from the 3.3V pin. Wire straight to the
+   Pmods: no level shifting, no series resistors.
+2. **No on-board oscillator. The FPGA must drive XCLK.** The STM32 examples
+   feed it from MCO (16 MHz). OV5640 XVCLK range is 6-27 MHz (datasheet);
+   use **25 MHz = 100 MHz / 4** from a register (not a clock net), or 24 MHz
+   from the MMCM if needed. Register 0x3103 = 0x11 selects the clock from the pad.
+3. **SIOC/SIOD have 4.7k pull-ups to 3.3 V on the board.** Use the FPGA
+   pins open-drain (drive 0 or Z), no external resistors.
+4. **RESET** (active low) has its own RC power-on reset (4.7k + 100 nF) and
+   is also brought to the header. The FPGA may leave it as an input or drive
+   it (used for a clean reset before init).
+5. **PWDN** (active high) comes from the header. The schematic also shows a
+   0R (R7) to GND, but Waveshare's code drives PWDN high at boot, so R7 must
+   be unfitted. Drive it from the FPGA (high = off, low = on).
+   *Check:* if PWDN measures 0 ohm to GND, R7 is fitted: then never drive it high.
+6. **Data:** the header labels D0-D7 are sensor Y2-Y9 (the 8 MSBs of the
+   10-bit bus). Y0/Y1 are not brought out.
+7. **No autofocus** (fixed-focus 170 degree fisheye): skip the AF firmware.
+8. Bonus: OV_STROBE drives two white LEDs through a MOSFET (flash), controlled
+   over SCCB (0x3016/0x301C/0x3019). Could light the scene for a capture.
+9. Waveshare's RGB565 init table (`ov5640cfg.h`, STM32 examples) and SCCB
+   read/write sequence are the starting point for our setup table.
 
-### Draft pin assignment (perf board, two adjacent Pmods)
+### Camera header (P1, 2x9, as on the schematic)
+
+| Pin | Signal | Pin | Signal |
+|---|---|---|---|
+| 1 | 3.3V | 2 | GND |
+| 3 | SIOC | 4 | SIOD |
+| 5 | VSYNC | 6 | HREF |
+| 7 | PCLK | 8 | XCLK |
+| 9 | D7 (Y9) | 10 | D6 (Y8) |
+| 11 | D5 (Y7) | 12 | D4 (Y6) |
+| 13 | D3 (Y5) | 14 | D2 (Y4) |
+| 15 | D1 (Y3) | 16 | D0 (Y2) |
+| 17 | RESET | 18 | PWDN |
+
+### Pin assignment (perf board, two adjacent Pmods)
 
 Pmod row layout: top row pins 1-4, GND, 3.3V; bottom row pins 7-10, GND, 3.3V.
+Camera data names are the board's silkscreen D0-D7.
 
 | Pmod | FPGA pin | Camera | Pmod | FPGA pin | Camera |
 |---|---|---|---|---|---|
-| JC1 | K1 | D2 | JD1 | H4 | VSYNC |
-| JC2 | F6 | D3 | JD2 | H1 | HREF |
-| JC3 | J2 | D4 | JD3 | G1 | SIOC (SCL) |
-| JC4 | G6 | D5 | JD4 | G3 | SIOD (SDA) |
-| JC7 | E7 | D6 | JD7 | H2 | RESET |
-| JC8 | J3 | D7 | JD8 | G4 | PWDN |
-| JC9 | J4 | D8 | JD9 | G2 | XCLK (if needed) |
-| JC10 | E6 | D9 | JD10 | F3 | PCLK |
+| JC1 | K1 | D0 | JD1 | H4 | VSYNC |
+| JC2 | F6 | D1 | JD2 | H1 | HREF |
+| JC3 | J2 | D2 | JD3 | G1 | SIOC (SCL) |
+| JC4 | G6 | D3 | JD4 | G3 | SIOD (SDA) |
+| JC7 | E7 | D4 | JD7 | H2 | RESET |
+| JC8 | J3 | D5 | JD8 | G4 | PWDN |
+| JC9 | J4 | D6 | JD9 | G2 | XCLK |
+| JC10 | E6 | D7 | JD10 | F3 | PCLK |
+
+Suggested wire colours (Casey's six colours, one per signal group):
+red 3.3V, black GND, white D0-D3 (JC top row), green D4-D7 (JC bottom row),
+yellow VSYNC/HREF/XCLK/PCLK, blue SIOC/SIOD/RESET/PWDN. Join both Pmods'
+VCC (pins 6/12) and GND (pins 5/11) on perf-board rails, then one short red
+and one short black wire to the camera. Keep XCLK/PCLK shortest, with a
+ground wire alongside if possible.
 
 (Pins from the Nexys A7 master XDC, all bank 35, LVCMOS33.) Keep wires
-short (< ~10 cm), especially PCLK and data. SIOC/SIOD need pull-ups (check
-whether the board has them; otherwise use the FPGA's PULLUP or ~4.7k).
+short (< ~10 cm), especially PCLK, XCLK and data. Take 3.3 V and GND from
+both Pmods (camera ~150-300 mA active).
 
 ### PCLK: oversample, don't clock from it
 
@@ -224,7 +311,8 @@ by the SPI write rate. 320x320 RGB565 = 1.64 Mbit per frame:
 
 ## Risks / open questions
 
-- Board voltage and pinout (see the checklist above).
+- Board voltage and pinout: confirmed (see Board facts); only the PWDN
+  0R (R7) needs a quick ohmmeter check.
 - LCD at 50 MHz may not be stable on this module; fall back to ~33 MHz
   (not available with the current divider: 100/(2*(DIV+1)) gives 50, 25,
   16.7 MHz) or accept ~15-20 fps.
