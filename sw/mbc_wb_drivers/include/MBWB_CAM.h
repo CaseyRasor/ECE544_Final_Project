@@ -1,7 +1,7 @@
 /**
  * @file    MBWB_CAM.h
  * @brief   Driver for the wb_camera peripheral and the OV5640 camera behind it
- *          (Waveshare OV5640 Camera Board (B), 170 degree fisheye, Pmods JC/JD).
+ *          (Waveshare OV5640 Camera Board (B), 170 degree fisheye, Pmods JA/JB).
  *
  * @date    03-Dec-2026
  * @version 1.0

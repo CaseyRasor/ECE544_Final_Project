@@ -1,4 +1,4 @@
-# Camera mode plan (OV5640 on Pmod JC/JD)
+# Camera mode plan (OV5640 on Pmod JA/JB)
 
 Status: **built and simulated, 2026-12-03; not yet on the board.** The camera
 (Waveshare OV5640 Camera Board (B), fisheye lens, 2x9 header) arrives in a
@@ -127,7 +127,10 @@ Per-module, from the placed checkpoint:
 Block RAM (8 tiles free) and DSPs (10 free) stay tight; the camera design
 uses neither (no frame buffer in BRAM, no multipliers).
 
-## Hardware: OV5640 board on JC + JD
+## Hardware: OV5640 board on JA + JB
+
+Moved from JC + JD on 2026-12-04, when the LCD moved to JC and the ESP32 to JD.
+Same Pmod pin numbers, so the wiring and colours below are unchanged.
 
 ### Board facts (confirmed from `camera_datasheets/`, 2026-12-03)
 
@@ -179,32 +182,30 @@ Camera data names are the board's silkscreen D0-D7.
 
 | Pmod | FPGA pin | Camera | Pmod | FPGA pin | Camera |
 |---|---|---|---|---|---|
-| JC1 | K1 | D0 | JD1 | H4 | VSYNC |
-| JC2 | F6 | D1 | JD2 | H1 | HREF |
-| JC3 | J2 | D2 | JD3 | G1 | SIOC (SCL) |
-| JC4 | G6 | D3 | JD4 | G3 | SIOD (SDA) |
-| JC7 | E7 | D4 | JD7 | H2 | RESET |
-| JC8 | J3 | D5 | JD8 | G4 | PWDN |
-| JC9 | J4 | D6 | JD9 | G2 | XCLK |
-| JC10 | E6 | D7 | JD10 | F3 | PCLK |
+| JA1 | C17 | D0 | JB1 | D14 | VSYNC |
+| JA2 | D18 | D1 | JB2 | F16 | HREF |
+| JA3 | E18 | D2 | JB3 | G16 | SIOC (SCL) |
+| JA4 | G17 | D3 | JB4 | H14 | SIOD (SDA) |
+| JA7 | D17 | D4 | JB7 | E16 | RESET |
+| JA8 | E17 | D5 | JB8 | F13 | PWDN |
+| JA9 | F18 | D6 | JB9 | G13 | XCLK |
+| JA10 | G18 | D7 | JB10 | H16 | PCLK |
 
 Suggested wire colours (Casey's six colours, one per signal group):
-red 3.3V, black GND, white D0-D3 (JC top row), green D4-D7 (JC bottom row),
+red 3.3V, black GND, white D0-D3 (JA top row), green D4-D7 (JA bottom row),
 yellow VSYNC/HREF/XCLK/PCLK, blue SIOC/SIOD/RESET/PWDN. Join both Pmods'
 VCC (pins 6/12) and GND (pins 5/11) on perf-board rails, then one short red
 and one short black wire to the camera. Keep XCLK/PCLK shortest, with a
 ground wire alongside if possible.
 
-(Pins from the Nexys A7 master XDC, all bank 35, LVCMOS33.) Keep wires
+(Pins from the Nexys A7 master XDC, all bank 15, LVCMOS33.) Keep wires
 short (< ~10 cm), especially PCLK, XCLK and data. Take 3.3 V and GND from
 both Pmods (camera ~150-300 mA active).
 
 ### PCLK: oversample, don't clock from it
 
-No JC/JD pin can bring a single-ended clock onto the clock network (JD10/F3
-is MRCC, but the N side of the pair; single-ended clocks must use the P side).
-So the capture block samples PCLK with the 100 MHz system clock, detects the
-rising edge, and latches D[9:2] then. Robust with PCLK <= ~12-15 MHz.
+PCLK is oversampled, not used as a clock: the capture block samples PCLK
+with the 100 MHz system clock, detects the rising edge, and latches D[9:2] then. Robust with PCLK <= ~12-15 MHz.
 OV5640 data changes on PCLK's falling edge and is stable at the rising edge;
 the 2-3 cycle synchronizer delay (20-30 ns) is well inside that window.
 
@@ -235,7 +236,7 @@ the 2-3 cycle synchronizer delay (20-30 ns) is well inside that window.
 ```
                        +--> esp_downscale --> CNN input   (capture frame only)
 camera --> capture --> |
- (JC/JD)   (100 MHz    +--> LCD pixel FIFO --> ST7796S     (live view, no CPU)
+ (JA/JB)   (100 MHz    +--> LCD pixel FIFO --> ST7796S     (live view, no CPU)
            oversample) |
                        +--> pixel FIFO --> CPU (RXPIX32) --> frame buffer (DDR2)
                                                           (capture frame: still image)

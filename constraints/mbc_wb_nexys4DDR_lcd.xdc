@@ -103,22 +103,25 @@ set_property -dict { PACKAGE_PIN P18   IOSTANDARD LVCMOS33 } [get_ports { BTND }
 
 
 ##Pmod Header JA
-## ST7796S SPI LCD on JA, ordered to match the LCD header so wires don't cross.
+## OV5640 camera data D0-D7 (see the camera section below).
+##
+## ST7796S SPI LCD on JC (moved from JA, 2026-12-04; same Pmod pin numbers),
+## ordered to match the LCD header so wires don't cross.
 ## LCD header (one row):  MISO LED SCK SDI RS RST CS GND VCC
-## Pmod JA, front view:
+## Pmod JC, front view:
 ##            VCC  GND   4    3    2    1        <- top row
 ##            VCC  GND  10    9    8    7        <- bottom row
 ## Walking both from the VCC end, zig-zagging top/bottom in each column:
-##   VCC->VCC, GND->GND, CS->JA4, RST->JA10, RS->JA3, SDI->JA9,
-##   SCK->JA2, LED->JA8. MISO is not used by the design and stays unwired.
-## Everything fits in a 2x5 connector over the VCC..2/8 columns; the JA1/JA7
+##   VCC->VCC, GND->GND, CS->JC4, RST->JC10, RS->JC3, SDI->JC9,
+##   SCK->JC2, LED->JC8. MISO is not used by the design and stays unwired.
+## Everything fits in a 2x5 connector over the VCC..2/8 columns; the JC1/JC7
 ## column is left empty.
-set_property -dict { PACKAGE_PIN G17   IOSTANDARD LVCMOS33 } [get_ports { LCD_CS_N }];  #ja[4]
-set_property -dict { PACKAGE_PIN G18   IOSTANDARD LVCMOS33 } [get_ports { LCD_RST_N }]; #ja[10]
-set_property -dict { PACKAGE_PIN E18   IOSTANDARD LVCMOS33 } [get_ports { LCD_DC }];    #ja[3]
-set_property -dict { PACKAGE_PIN F18   IOSTANDARD LVCMOS33 } [get_ports { LCD_MOSI }];  #ja[9]
-set_property -dict { PACKAGE_PIN D18   IOSTANDARD LVCMOS33 } [get_ports { LCD_SCLK }];  #ja[2]
-set_property -dict { PACKAGE_PIN E17   IOSTANDARD LVCMOS33 } [get_ports { LCD_BL }];    #ja[8]
+set_property -dict { PACKAGE_PIN G6    IOSTANDARD LVCMOS33 } [get_ports { LCD_CS_N }];  #jc[4]
+set_property -dict { PACKAGE_PIN E6    IOSTANDARD LVCMOS33 } [get_ports { LCD_RST_N }]; #jc[10]
+set_property -dict { PACKAGE_PIN J2    IOSTANDARD LVCMOS33 } [get_ports { LCD_DC }];    #jc[3]
+set_property -dict { PACKAGE_PIN J4    IOSTANDARD LVCMOS33 } [get_ports { LCD_MOSI }];  #jc[9]
+set_property -dict { PACKAGE_PIN F6    IOSTANDARD LVCMOS33 } [get_ports { LCD_SCLK }];  #jc[2]
+set_property -dict { PACKAGE_PIN J3    IOSTANDARD LVCMOS33 } [get_ports { LCD_BL }];    #jc[8]
 ## Original JA template:
 
 #set_property -dict { PACKAGE_PIN C17   IOSTANDARD LVCMOS33 } [get_ports { JA[1] }]; #IO_L20N_T3_A19_15 Sch=ja[1]
@@ -132,30 +135,32 @@ set_property -dict { PACKAGE_PIN E17   IOSTANDARD LVCMOS33 } [get_ports { LCD_BL
 
 
 ##Pmod Header JB
-## ESP32 SPI link (wb_esp_spi).  The ESP32-S3 is the SPI master; the ESP32 pins
+## OV5640 camera control/timing (see the camera section below).
+##
+## ESP32 SPI link (wb_esp_spi) on JD (moved from JB, 2026-12-04; same Pmod pin numbers).  The ESP32-S3 is the SPI master; the ESP32 pins
 ## below are the S3's SPI2 (FSPI) IO_MUX pins, which avoid the slower GPIO matrix.
-## Pmod JB, front view; fits a 2x5 connector over the VCC..2/8 columns:
+## Pmod JD, front view; fits a 2x5 connector over the VCC..2/8 columns:
 ##            VCC  GND   4    3    2    1        <- top row
 ##            VCC  GND  10    9    8    7        <- bottom row
-##   JB4  = ESP_CS_N  (ESP32 GPIO10, FSPICS0)   JB10 = ESP_MOSI (ESP32 GPIO11, FSPID)  quad IO0
-##   JB3  = ESP_SCLK  (ESP32 GPIO12, FSPICLK)   JB9  = ESP_MISO (ESP32 GPIO13, FSPIQ)  quad IO1
-##   JB2  = ESP_IO3   (ESP32 GPIO9,  FSPIHD)    JB8  = ESP_IO2  (ESP32 GPIO14, FSPIWP)
-##   JB1  = ESP_ATTN  (ESP32 input, optional)   JB7  = spare
-##   (JB2 is currently wired to GPIO21; GPIO9 is preferred, see the uploader's platformio.ini)
+##   JD4  = ESP_CS_N  (ESP32 GPIO10, FSPICS0)   JD10 = ESP_MOSI (ESP32 GPIO11, FSPID)  quad IO0
+##   JD3  = ESP_SCLK  (ESP32 GPIO12, FSPICLK)   JD9  = ESP_MISO (ESP32 GPIO13, FSPIQ)  quad IO1
+##   JD2  = ESP_IO3   (ESP32 GPIO9,  FSPIHD)    JD8  = ESP_IO2  (ESP32 GPIO14, FSPIWP)
+##   JD1  = ESP_ATTN  (ESP32 input, optional)   JD7  = spare
+##   (JD2 is currently wired to GPIO21; GPIO9 is preferred, see the uploader's platformio.ini)
 ##   GND must be connected.  Do NOT connect Pmod VCC to the ESP32 - power it from its own USB.
-## Quad SPI (wb_esp_spi v2.0) uses the S3's WP/HD IO_MUX pins, so JB2 (wired
-## to GPIO9 for ATTN before) is now IO3, and ATTN moved to JB1.  The uploader
-## does not use ATTN; the older ESP32_bridge firmware does (wire JB1 to its
+## Quad SPI (wb_esp_spi v2.0) uses the S3's WP/HD IO_MUX pins, so pin 2 (wired
+## to GPIO9 for ATTN before) is now IO3, and ATTN moved to pin 1.  The uploader
+## does not use ATTN; the older ESP32_bridge firmware does (wire JD1 to its
 ## ATTN GPIO if it is still used).
 ## CS# is pulled up and SCLK/MOSI pulled down so an unplugged link reads as
 ## idle; IO2/IO3 are pulled up (QSPI WP#/HOLD# idle high).
-set_property -dict { PACKAGE_PIN H14   IOSTANDARD LVCMOS33 PULLUP TRUE }   [get_ports { ESP_CS_N }]; #jb[4]
-set_property -dict { PACKAGE_PIN H16   IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { ESP_MOSI }]; #jb[10]
-set_property -dict { PACKAGE_PIN G16   IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { ESP_SCLK }]; #jb[3]
-set_property -dict { PACKAGE_PIN G13   IOSTANDARD LVCMOS33 }               [get_ports { ESP_MISO }]; #jb[9]
-set_property -dict { PACKAGE_PIN F13   IOSTANDARD LVCMOS33 PULLUP TRUE }   [get_ports { ESP_IO2 }];  #jb[8]
-set_property -dict { PACKAGE_PIN F16   IOSTANDARD LVCMOS33 PULLUP TRUE }   [get_ports { ESP_IO3 }];  #jb[2]
-set_property -dict { PACKAGE_PIN D14   IOSTANDARD LVCMOS33 }               [get_ports { ESP_ATTN }]; #jb[1]
+set_property -dict { PACKAGE_PIN G3    IOSTANDARD LVCMOS33 PULLUP TRUE }   [get_ports { ESP_CS_N }]; #jd[4]
+set_property -dict { PACKAGE_PIN F3    IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { ESP_MOSI }]; #jd[10]
+set_property -dict { PACKAGE_PIN G1    IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { ESP_SCLK }]; #jd[3]
+set_property -dict { PACKAGE_PIN G2    IOSTANDARD LVCMOS33 }               [get_ports { ESP_MISO }]; #jd[9]
+set_property -dict { PACKAGE_PIN G4    IOSTANDARD LVCMOS33 PULLUP TRUE }   [get_ports { ESP_IO2 }];  #jd[8]
+set_property -dict { PACKAGE_PIN H1    IOSTANDARD LVCMOS33 PULLUP TRUE }   [get_ports { ESP_IO3 }];  #jd[2]
+set_property -dict { PACKAGE_PIN H4    IOSTANDARD LVCMOS33 }               [get_ports { ESP_ATTN }]; #jd[1]
 ## The SPI inputs (including the quad data lines, and MISO read back as IO1)
 ## are oversampled by the 100 MHz system clock through 2-FF synchronizers.  The one exception is the MISO output flip-flop in
 ## esp_spi_slave.sv (v1.2), clocked on falling SCLK edges so MISO changes right
@@ -228,35 +233,35 @@ set_max_delay -datapath_only 6.0 \
 #set_property -dict { PACKAGE_PIN F3    IOSTANDARD LVCMOS33 } [get_ports { JD[10] }]; #IO_L13N_T2_MRCC_35 Sch=jd[10]
 
 
-## OV5640 camera (Waveshare OV5640 Camera Board (B), wb_camera) on JC + JD.
+## OV5640 camera (Waveshare OV5640 Camera Board (B), wb_camera) on JA + JB
+## (moved from JC + JD on 2026-12-04, when the LCD and ESP32 moved there).
 ## The camera's I/O is 3.3 V (DOVDD = 3.3V on the board), so it connects
 ## directly.  Camera header P1 pin numbers in brackets; see
 ## docs/camera-mode-plan.md.  Take 3.3V and GND from both Pmods.
-##   JC1 = D0 [16]   JC7  = D4 [12]      JD1 = VSYNC [5]   JD7  = RESET [17]
-##   JC2 = D1 [15]   JC8  = D5 [11]      JD2 = HREF  [6]   JD8  = PWDN  [18]
-##   JC3 = D2 [14]   JC9  = D6 [10]      JD3 = SIOC  [3]   JD9  = XCLK  [8]
-##   JC4 = D3 [13]   JC10 = D7 [9]       JD4 = SIOD  [4]   JD10 = PCLK  [7]
+##   JA1 = D0 [16]   JA7  = D4 [12]      JB1 = VSYNC [5]   JB7  = RESET [17]
+##   JA2 = D1 [15]   JA8  = D5 [11]      JB2 = HREF  [6]   JB8  = PWDN  [18]
+##   JA3 = D2 [14]   JA9  = D6 [10]      JB3 = SIOC  [3]   JB9  = XCLK  [8]
+##   JA4 = D3 [13]   JA10 = D7 [9]       JB4 = SIOD  [4]   JB10 = PCLK  [7]
 ## Data, sync and PCLK have pull-downs so an unplugged camera reads as idle
 ## (CAM_STATUS.PCLK_OK = 0).  PCLK is oversampled by the 100 MHz clock, not
-## used as a clock (F3 is the N side of an MRCC pair, which cannot take a
-## single-ended clock).  SIOC/SIOD/RESET are open drain (pull-ups on the camera
+## used as a clock (no clock buffer, no PCLK timing constraints needed).  SIOC/SIOD/RESET are open drain (pull-ups on the camera
 ## board).  PWDN is driven low unless software sets CAM_CTRL.PWDN.
-set_property -dict { PACKAGE_PIN K1    IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { CAM_D[0] }];  #jc[1]
-set_property -dict { PACKAGE_PIN F6    IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { CAM_D[1] }];  #jc[2]
-set_property -dict { PACKAGE_PIN J2    IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { CAM_D[2] }];  #jc[3]
-set_property -dict { PACKAGE_PIN G6    IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { CAM_D[3] }];  #jc[4]
-set_property -dict { PACKAGE_PIN E7    IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { CAM_D[4] }];  #jc[7]
-set_property -dict { PACKAGE_PIN J3    IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { CAM_D[5] }];  #jc[8]
-set_property -dict { PACKAGE_PIN J4    IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { CAM_D[6] }];  #jc[9]
-set_property -dict { PACKAGE_PIN E6    IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { CAM_D[7] }];  #jc[10]
-set_property -dict { PACKAGE_PIN H4    IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { CAM_VSYNC }]; #jd[1]
-set_property -dict { PACKAGE_PIN H1    IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { CAM_HREF }];  #jd[2]
-set_property -dict { PACKAGE_PIN G1    IOSTANDARD LVCMOS33 }               [get_ports { CAM_SIOC }];  #jd[3]
-set_property -dict { PACKAGE_PIN G3    IOSTANDARD LVCMOS33 }               [get_ports { CAM_SIOD }];  #jd[4]
-set_property -dict { PACKAGE_PIN H2    IOSTANDARD LVCMOS33 }               [get_ports { CAM_RESETN }]; #jd[7]
-set_property -dict { PACKAGE_PIN G4    IOSTANDARD LVCMOS33 }               [get_ports { CAM_PWDN }];  #jd[8]
-set_property -dict { PACKAGE_PIN G2    IOSTANDARD LVCMOS33 DRIVE 8 SLEW SLOW } [get_ports { CAM_XCLK }]; #jd[9]
-set_property -dict { PACKAGE_PIN F3    IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { CAM_PCLK }];  #jd[10]
+set_property -dict { PACKAGE_PIN C17   IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { CAM_D[0] }];  #ja[1]
+set_property -dict { PACKAGE_PIN D18   IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { CAM_D[1] }];  #ja[2]
+set_property -dict { PACKAGE_PIN E18   IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { CAM_D[2] }];  #ja[3]
+set_property -dict { PACKAGE_PIN G17   IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { CAM_D[3] }];  #ja[4]
+set_property -dict { PACKAGE_PIN D17   IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { CAM_D[4] }];  #ja[7]
+set_property -dict { PACKAGE_PIN E17   IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { CAM_D[5] }];  #ja[8]
+set_property -dict { PACKAGE_PIN F18   IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { CAM_D[6] }];  #ja[9]
+set_property -dict { PACKAGE_PIN G18   IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { CAM_D[7] }];  #ja[10]
+set_property -dict { PACKAGE_PIN D14   IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { CAM_VSYNC }]; #jb[1]
+set_property -dict { PACKAGE_PIN F16   IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { CAM_HREF }];  #jb[2]
+set_property -dict { PACKAGE_PIN G16   IOSTANDARD LVCMOS33 }               [get_ports { CAM_SIOC }];  #jb[3]
+set_property -dict { PACKAGE_PIN H14   IOSTANDARD LVCMOS33 }               [get_ports { CAM_SIOD }];  #jb[4]
+set_property -dict { PACKAGE_PIN E16   IOSTANDARD LVCMOS33 }               [get_ports { CAM_RESETN }]; #jb[7]
+set_property -dict { PACKAGE_PIN F13   IOSTANDARD LVCMOS33 }               [get_ports { CAM_PWDN }];  #jb[8]
+set_property -dict { PACKAGE_PIN G13   IOSTANDARD LVCMOS33 DRIVE 8 SLEW SLOW } [get_ports { CAM_XCLK }]; #jb[9]
+set_property -dict { PACKAGE_PIN H16   IOSTANDARD LVCMOS33 PULLDOWN TRUE } [get_ports { CAM_PCLK }];  #jb[10]
 
 ## All camera inputs go through two-flop synchronizers (cam_dvp_rx, cam_sccb);
 ## the outputs are slow or quasi-static.

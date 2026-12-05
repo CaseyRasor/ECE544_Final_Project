@@ -248,8 +248,8 @@ CMAKE_STRIP:FILEPATH=C:/AMDDesignTools/2026.1/Vitis/gnu/microblaze/nt/bin/mb-str
 //Path to a program.
 CMAKE_TAPI:FILEPATH=CMAKE_TAPI-NOTFOUND
 
-//No help, variable specified on the command line.
-CMAKE_TOOLCHAIN_FILE:UNINITIALIZED=C:/Users/casey/Vivado/final_project/ddr2_final_platform/microblaze_0/freertos_microblaze_0/bsp/microblaze_toolchain.cmake
+//The CMake toolchain file
+CMAKE_TOOLCHAIN_FILE:FILEPATH=C:/Users/casey/Vivado/final_project/ddr2_final_platform/microblaze_0/freertos_microblaze_0/bsp/microblaze_toolchain.cmake
 
 //If this value is on, makefiles will be generated without the
 // .SILENT directive, and all commands will be echoed to the console
@@ -771,9 +771,9 @@ freertos_check_for_stack_overflow-STRINGS:INTERNAL=0x0;0x1;0x2
 //STRINGS property for variable: freertos_generate_runtime_stats
 freertos_generate_runtime_stats-STRINGS:INTERNAL=0x0;0x1
 //STRINGS property for variable: freertos_stdin
-freertos_stdin-STRINGS:INTERNAL=None;axi_uartlite_0;mdm_1
+freertos_stdin-STRINGS:INTERNAL=None;mdm_1;axi_uartlite_0
 //STRINGS property for variable: freertos_stdout
-freertos_stdout-STRINGS:INTERNAL=None;axi_uartlite_0;mdm_1
+freertos_stdout-STRINGS:INTERNAL=None;mdm_1;axi_uartlite_0
 //STRINGS property for variable: freertos_timer_select
 freertos_timer_select-STRINGS:INTERNAL=
 //STRINGS property for variable: freertos_timer_select_counter

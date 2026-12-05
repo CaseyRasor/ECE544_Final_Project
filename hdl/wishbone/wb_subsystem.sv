@@ -143,7 +143,7 @@ module wb_subsystem (
     input  logic ESP_IO3;		// quad data
     output logic ESP_ATTN;		// FPGA -> ESP32 attention request (active high)
 
-    // OV5640 camera (Pmods JC/JD); the open-drain pins are built at the top level
+    // OV5640 camera (Pmods JA/JB); the open-drain pins are built at the top level
     input  logic       CAM_PCLK;
     input  logic       CAM_VSYNC;
     input  logic       CAM_HREF;

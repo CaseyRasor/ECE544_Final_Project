@@ -81,29 +81,29 @@ To use an existing network, copy `include/secrets.example.h` to `include/secrets
 
 ## SPI wiring
 
-Defaults for the **Feather ESP32 V2 → Nexys A7 Pmod JB**:
+Defaults for the **Feather ESP32 V2 → Nexys A7 Pmod JD**:
 
-| Signal | Feather GPIO | Pmod JB |
+| Signal | Feather GPIO | Pmod JD |
 | --- | --- | --- |
-| CS# | 33 | JB4 |
-| MOSI | 19 | JB10 |
-| SCLK | 5 | JB3 |
-| MISO | 21 | JB9 |
-| GND | GND | JB5 or JB11 |
+| CS# | 33 | JD4 |
+| MOSI | 19 | JD10 |
+| SCLK | 5 | JD3 |
+| MISO | 21 | JD9 |
+| GND | GND | JD5 or JD11 |
 
 Power each board through its own USB connection and share ground. Do not connect Pmod VCC to the ESP32. The ATTN wire is optional and unused: this firmware polls the status header and drains replies every 50 ms while idle.
 
-For the **ESP32-S3 N16R8** (`esp32s3_n16r8` environment), the wiring is the FPGA project's existing Pmod JB wiring:
+For the **ESP32-S3 N16R8** (`esp32s3_n16r8` environment), the wiring is the FPGA project's Pmod JD wiring (JB until 2026-12-04, same pin numbers):
 
-| Signal | ESP32-S3 GPIO | Pmod JB |
+| Signal | ESP32-S3 GPIO | Pmod JD |
 | --- | --- | --- |
-| CS# | 10 | JB4 |
-| MOSI | 11 | JB10 |
-| SCLK | 12 | JB3 |
-| MISO | 13 | JB9 |
-| IO2 (quad, WP) | 14 | JB8 |
-| IO3 (quad, HD) | 21 (9 preferred) | JB2 |
-| GND | GND | JB5 or JB11 |
+| CS# | 10 | JD4 |
+| MOSI | 11 | JD10 |
+| SCLK | 12 | JD3 |
+| MISO | 13 | JD9 |
+| IO2 (quad, WP) | 14 | JD8 |
+| IO3 (quad, HD) | 21 (9 preferred) | JD2 |
+| GND | GND | JD5 or JD11 |
 
 IO2/IO3 are only needed for quad writes (FPGA `wb_esp_spi` v2.0). GPIO9 is the S3's IO_MUX pin for HD. On GPIO21, which is the current wiring, ESP-IDF routes the whole SPI bus through the GPIO matrix. That works at 20 MHz but has a slower MISO input path. After moving the wire, set `-DFPGA_PIN_IO3=9`. Removing both IO lines from `platformio.ini` builds a single-line-only firmware.
 

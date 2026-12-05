@@ -26,7 +26,7 @@
  * The bootloader in local BRAM uses it to copy the application from flash to DDR2.
  *
  * OV5640 camera (Waveshare OV5640 Camera Board (B), wb_camera in region 6) on Pmods
- * JC (D0-D7) and JD (VSYNC, HREF, SIOC, SIOD, RESET, PWDN, XCLK, PCLK).  SIOC, SIOD
+ * JA (D0-D7) and JB (VSYNC, HREF, SIOC, SIOD, RESET, PWDN, XCLK, PCLK).  SIOC, SIOD
  * and RESET are open drain (pulled up on the camera board); PWDN and XCLK are driven.
  */
  // SPDX-License-Identifier: MIT
@@ -66,7 +66,7 @@ module mbc_wb_nexys4DDR (
     output wire		DP,   
     output wire [0:7]   AN,
 
-    // ST7796S SPI LCD (Pmod header JA)
+    // ST7796S SPI LCD (Pmod header JC)
     output wire		LCD_SCLK,
     output wire		LCD_MOSI,
     output wire		LCD_CS_N,
@@ -74,7 +74,7 @@ module mbc_wb_nexys4DDR (
     output wire		LCD_RST_N,
     output wire		LCD_BL,
 
-    // ESP32 SPI link (Pmod header JB, the ESP32 is the SPI master)
+    // ESP32 SPI link (Pmod header JD, the ESP32 is the SPI master)
     input  wire		ESP_SCLK,	// ESP32 SCLK -> FPGA
     input  wire		ESP_CS_N,	// ESP32 CS#  -> FPGA
     input  wire		ESP_MOSI,	// ESP32 MOSI -> FPGA (quad IO0)
@@ -83,7 +83,7 @@ module mbc_wb_nexys4DDR (
     input  wire		ESP_IO3,	// ESP32 -> FPGA quad IO3 (ESP32 HD)
     output wire		ESP_ATTN,	// FPGA -> ESP32 attention request
 
-    // OV5640 camera (Pmod headers JC and JD)
+    // OV5640 camera (Pmod headers JA and JB)
     input  wire		CAM_PCLK,	// pixel clock (sampled, not used as a clock)
     input  wire		CAM_VSYNC,
     input  wire		CAM_HREF,

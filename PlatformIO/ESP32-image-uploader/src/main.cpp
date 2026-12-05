@@ -303,6 +303,16 @@ void setup() {
 void loop() {
   // Services HTTP clients and runs all upload/route callbacks on this thread.
   server.handleClient();
+  // Any key in the serial monitor repeats the network status (the boot message
+  // is lost if no monitor was open when it was printed).
+  if (Serial.available()) {
+    while (Serial.available()) Serial.read();
+    if (WiFi.getMode() == WIFI_STA && WiFi.status() == WL_CONNECTED)
+      Serial.printf("Wi-Fi %s, open http://%s or http://%s.local\n", WiFi.SSID().c_str(),
+                    WiFi.localIP().toString().c_str(), secrets::HOSTNAME);
+    else
+      Serial.printf("Own network %s, open http://%s\n", secrets::AP_SSID, WiFi.softAPIP().toString().c_str());
+  }
   // WebServer parses the whole request synchronously. Any buffer left here
   // belongs to a malformed/abandoned request whose final handler did not run.
   if (uploadStarted) { releaseUpload(); uploadError = ""; }

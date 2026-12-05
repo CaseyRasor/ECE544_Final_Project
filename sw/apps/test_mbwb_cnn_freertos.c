@@ -48,7 +48,7 @@
 
 #define LCD_PREVIEW_MS      1000U	/* "Classifying..." hold before START */
 #define LCD_RESULT_MS       3000U	/* how long each result stays up */
-#define LCD_ROTATION        MBWB_LCD_ROTATION_LANDSCAPE_FLIPPED	/* as test_mbwb_espspi_lcd.c */
+#define LCD_ROTATION        MBWB_LCD_ROTATION_LANDSCAPE	/* LCD on JC, mounted turned 180 (2026-12-04) */
 #define LCD_W               480
 #define LCD_H               320
 #define LCD_IMG_SCALE       2U		/* 128 x 128 -> 256 x 256 */

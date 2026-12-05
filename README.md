@@ -7,7 +7,7 @@ A MicroBlaze system on a **Nexys A7-100T** with custom Wishbone peripherals:
   The earlier UART version of the link is kept in `hdl/esp32_uart/` for reuse;
 - a **MobileNetV1-0.25 CNN accelerator** (int8, 128×128 RGB input, classes bird / cat / dog / horse),
   from the `Verilog-MobileNet` submodule;
-- an **OV5640 camera** interface (`hdl/camera/`, Pmods JC/JD): live view straight to the LCD and
+- an **OV5640 camera** interface (`hdl/camera/`, Pmods JA/JB): live view straight to the LCD and
   one-button capture into the CNN. Written and simulated before the camera arrived; **not yet tried on the board**.
 
 **End goal:** the ESP32 receives animal images over Wi-Fi and sends them to the FPGA. A CNN on the FPGA classifies each image, and the result goes back to the ESP32 and is shown on the LCD.
@@ -27,11 +27,11 @@ A MicroBlaze system on a **Nexys A7-100T** with custom Wishbone peripherals:
 - **Standalone boot from the QSPI flash** works when the FPGA is reconfigured with PROG: the bootloader loads the app (now `software_CNN`, hardware + software CNN) from flash and it runs with no PC. A bootloader timing bug exposed by the interconnect swap was fixed on 2026-12-03. A cold power-on had left a blank screen until PROG; retest with the fixed bootloader (see *Open items*). See [docs/flash-boot.md](docs/flash-boot.md).
 
 ```
- phone / laptop ──Wi-Fi (HTTP)──► ESP32 ──quad SPI (Pmod JB)──► wb_esp_spi ┐  (CRC-32 + 320→128 downscale
+ phone / laptop ──Wi-Fi (HTTP)──► ESP32 ──quad SPI (Pmod JD)──► wb_esp_spi ┐  (CRC-32 + 320→128 downscale
  (or PC serial monitor ──USB──►  ESP32_bridge)                             │   in hardware; 128×128 input
  MicroBlaze ──AXI-Lite──► axlite2wbsp bridge ──► wb_mux ───────────────────┤   streamed into wb_cnn)
      │                                                Wishbone            ├─► wb_boardio / wb_sevenseg
-     │                                                                     ├─► wb_lcd ──SPI (Pmod JA)──► ST7796S LCD
+     │                                                                     ├─► wb_lcd ──SPI (Pmod JC)──► ST7796S LCD
      │                                                                     └─► wb_cnn (MobileNet, IRQ → INTC 6)
      ├──AXI──► MIG ──► DDR2 (program memory, image frame buffer)
      └──AXI──► AXI Quad SPI ──► QSPI flash (bitstream + app for standalone boot)
@@ -133,40 +133,40 @@ To add a peripheral:
 Register maps for every peripheral are in `sw/mbc_wb_drivers/include/MBWB_HW.h`, except the CNN's, which are in `MBWB_CNN.h`.
 
 ### Wiring
-The LCD uses a 2x5 connector over Pmod JA pins 2–4 / 8–10 plus VCC/GND. The ESP32 link uses JB pins 2–4 / 8–10 (quad SPI) plus GND.
+Since 2026-12-04 the LCD and the ESP32 are on the right-hand Pmods (JC and JD) and the camera on the left-hand ones (JA and JB). Every signal kept its Pmod pin number. The LCD uses a 2x5 connector over Pmod JC pins 2–4 / 8–10 plus VCC/GND. The ESP32 link uses JD pins 1–4 / 8–10 (quad SPI) plus GND.
 
-| LCD pin | Pmod JA | | ESP32-S3 | Pmod JB | FPGA signal |
+| LCD pin | Pmod JC | | ESP32-S3 | Pmod JD | FPGA signal |
 |---|---|---|---|---|---|
-| CS | JA4 | | GPIO10 (FSPICS0) | JB4 | `ESP_CS_N` |
-| RST | JA10 | | GPIO11 (FSPID, MOSI) | JB10 | `ESP_MOSI` |
-| RS (D/C) | JA3 | | GPIO12 (FSPICLK) | JB3 | `ESP_SCLK` |
-| SDI (MOSI) | JA9 | | GPIO13 (FSPIQ, MISO) | JB9 | `ESP_MISO` |
-| SCK | JA2 | | GPIO9 (FSPIHD) | JB2 | `ESP_IO3` (quad) |
-| | | | GPIO14 (FSPIWP) | JB8 | `ESP_IO2` (quad) |
-| | | | (optional input) | JB1 | `ESP_ATTN` |
-| LED | JA8 | | GND | JB5 / JB11 | GND |
-| VCC / GND | JA VCC / GND | | | | |
+| CS | JC4 | | GPIO10 (FSPICS0) | JD4 | `ESP_CS_N` |
+| RST | JC10 | | GPIO11 (FSPID, MOSI) | JD10 | `ESP_MOSI` |
+| RS (D/C) | JC3 | | GPIO12 (FSPICLK) | JD3 | `ESP_SCLK` |
+| SDI (MOSI) | JC9 | | GPIO13 (FSPIQ, MISO) | JD9 | `ESP_MISO` |
+| SCK | JC2 | | GPIO9 (FSPIHD) | JD2 | `ESP_IO3` (quad) |
+| | | | GPIO14 (FSPIWP) | JD8 | `ESP_IO2` (quad) |
+| | | | (optional input) | JD1 | `ESP_ATTN` |
+| LED | JC8 | | GND | JD5 / JD11 | GND |
+| VCC / GND | JC VCC / GND | | | | |
 
 The LCD's MISO pin is not connected. GPIO9–14 are the ESP32-S3's SPI2 IO_MUX pins (fastest path): if any SPI pin is elsewhere, ESP-IDF routes the whole port through the GPIO matrix, whose input delay eats into the 20 MHz MISO timing. SPI mode 0, MSB first, 20 MHz (receiver handles up to 25 MHz; the bridge still uses 10 MHz).
 
 **Quad writes (wb_esp_spi v2.0):** image data can go out on four lines (MOSI, MISO, IO2, IO3) at 2 clocks per byte, 4× the single-line rate (10 MB/s at 20 MHz). Command byte `0x81` on MOSI, then the payload, no header; the FPGA releases MISO for the transaction. Status polls, replies and the mailbox stay single-line, full duplex. The FPGA offers quad with user-status bit `0x0010` (SW6 down). ATTN moved from JB2 to JB1 for this; the uploader does not use it.
 
-**Camera (OV5640 board, 2x9 header) on Pmods JC and JD**, 3.3 V and GND from both Pmods. **Before wiring, measure header pin 18 (PWDN) to GND**: if it reads ~0 Ω, resistor R7 is fitted, which is fine (the FPGA never drives PWDN high), but note it.
+**Camera (OV5640 board, 2x9 header) on Pmods JA and JB**, 3.3 V and GND from both Pmods. **Before wiring, measure header pin 18 (PWDN) to GND**: if it reads ~0 Ω, resistor R7 is fitted, which is fine (the FPGA never drives PWDN high), but note it.
 
 | Camera | Pmod | FPGA | | Camera | Pmod | FPGA |
 |---|---|---|---|---|---|---|
-| D0 | JC1 | K1 | | VSYNC | JD1 | H4 |
-| D1 | JC2 | F6 | | HREF | JD2 | H1 |
-| D2 | JC3 | J2 | | SIOC | JD3 | G1 |
-| D3 | JC4 | G6 | | SIOD | JD4 | G3 |
-| D4 | JC7 | E7 | | RESET | JD7 | H2 |
-| D5 | JC8 | J3 | | PWDN | JD8 | G4 |
-| D6 | JC9 | J4 | | XCLK (25 MHz out) | JD9 | G2 |
-| D7 | JC10 | E6 | | PCLK | JD10 | F3 |
+| D0 | JA1 | C17 | | VSYNC | JB1 | D14 |
+| D1 | JA2 | D18 | | HREF | JB2 | F16 |
+| D2 | JA3 | E18 | | SIOC | JB3 | G16 |
+| D3 | JA4 | G17 | | SIOD | JB4 | H14 |
+| D4 | JA7 | D17 | | RESET | JB7 | E16 |
+| D5 | JA8 | E17 | | PWDN | JB8 | F13 |
+| D6 | JA9 | F18 | | XCLK (25 MHz out) | JB9 | G13 |
+| D7 | JA10 | G18 | | PCLK | JB10 | H16 |
 
 Keep the wires short (< 10 cm). SIOC/SIOD are open-drain (the board has the pull-ups).
 
-The UART link used the same JB pins: JB3 `ESP_RTS_N` ↔ GPIO4, JB9 `ESP_CTS_N` ↔ GPIO5, JB4 `ESP_TXD` ↔ GPIO6, JB10 `ESP_RXD` ↔ GPIO7.
+The UART link used the ESP32 Pmod's pins (then JB): JB3 `ESP_RTS_N` ↔ GPIO4, JB9 `ESP_CTS_N` ↔ GPIO5, JB4 `ESP_TXD` ↔ GPIO6, JB10 `ESP_RXD` ↔ GPIO7.
 
 > **Do not connect Pmod VCC to the ESP32.** It is powered from its own USB cable. Only GND is shared.
 
@@ -408,4 +408,4 @@ The CNN's own testbench (`Verilog-MobileNet/sim/run.ps1`) loads every second fra
 - **CNN accuracy.** The model was trained on CIFAR-10 (32×32 images enlarged with bilinear resizing). The FPGA sends real photos box-averaged 320 → 64, so real-photo accuracy is probably below the 81.65% validation figure. Plan: measure on real photos, then retrain the same network on real high-resolution photos (Open Images / COCO, plus CUB birds and Oxford Pets) with the FPGA's box downscale. Same weight size, so no hardware change. Moving weights to DDR2 with a BRAM cache is only needed for a much larger network.
 - **ESP32 quad pin IO3 is on GPIO21, not GPIO9.** It works at 20 MHz. But GPIO21 isn't one of the S3's IO_MUX pins, so the whole SPI bus goes through the GPIO matrix, with a slower MISO input path. Moving the wire to GPIO9 and setting `-DFPGA_PIN_IO3=9` restores IO_MUX.
 - **Uploader host SPI tests** (`PlatformIO/ESP32-image-uploader/test/host`) still model the old API. The new send loop uses polled start/end, a half-duplex quad device and a software CS, so the fake ESP-IDF headers need those calls before `scripts/test-spi.ps1` will build again. Not run: no MSVC on this machine.
-- **ATTN moved to JB1.** JB2 is now quad IO3. The `ESP32_bridge` firmware expects ATTN on GPIO9; it still works by polling, but wire JB1 to its ATTN pin if it's needed.
+- **ATTN is on JD1** (formerly JB1). Pin 2 is quad IO3. The `ESP32_bridge` firmware expects ATTN on GPIO9; it still works by polling, but wire JD1 to its ATTN pin if it's needed.

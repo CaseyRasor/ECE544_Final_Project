@@ -2,7 +2,7 @@
  * @file    test_mbwb_camera_freertos.c
  * @brief   test_mbwb_esp_image_swcnn_freertos.c plus a camera mode: SW15 picks
  *          Wi-Fi images from the ESP32 (everything as before) or the OV5640
- *          camera on Pmods JC/JD (wb_camera, Wishbone region 6), with live
+ *          camera on Pmods JA/JB (wb_camera, Wishbone region 6), with live
  *          view on the LCD and one-button capture + classification.
  *
  * CAMERA MODE (what this copy adds):  SW15 up.
@@ -212,7 +212,7 @@
 /* Portrait: the landscape-flipped picture the other apps use, turned 90
  * degrees clockwise (each rotation step turns it 90 degrees clockwise).  If
  * the screen is upside down, use MBWB_LCD_ROTATION_PORTRAIT_FLIPPED. */
-#define LCD_ROTATION        MBWB_LCD_ROTATION_PORTRAIT
+#define LCD_ROTATION        MBWB_LCD_ROTATION_PORTRAIT_FLIPPED	/* LCD on JC, mounted turned 180 (2026-12-04) */
 /* LCD SPI clock = 100 MHz / (2 * (DIV + 1)): 1 = 25 MHz, 2 = 16.7 MHz, 3 = 12.5 MHz
  * (driver default).  A 320x320 image is 1.64 Mbit, so the LCD alone needs
  * 131 ms at 12.5 MHz but 66 ms at 25 MHz.  The ST7796S datasheet asks for
@@ -1529,7 +1529,7 @@ static void cam_print_info(void)
                (unsigned long)i.frames, (unsigned long)i.lcd_frames, (unsigned long)i.lcd_cut,
                (unsigned long)i.lcd_skipped, (unsigned long)i.status, (unsigned long)MBWB_CAM_getCtrl());
     if (i.pclk_khz == 0U)
-        xil_printf("         no PCLK: check the JC/JD wiring and the camera's power\r\n");
+        xil_printf("         no PCLK: check the JA/JB wiring and the camera's power\r\n");
     else if (i.last_w != MBWB_CAM_IMG_W || i.last_h != MBWB_CAM_IMG_H)
         xil_printf("         frames are not 320x320: HREF/VSYNC polarity or the camera setup\r\n");
     else if (i.lcd_cut != 0U)

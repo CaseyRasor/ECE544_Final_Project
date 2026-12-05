@@ -6,7 +6,7 @@
  * @version	1.0
  *
  * @detail
- * Connects the camera (Pmods JC/JD, see constraints) to the rest of the
+ * Connects the camera (Pmods JA/JB, see constraints) to the rest of the
  * system without the CPU touching pixels:
  *
  *   camera pins ─► cam_dvp_rx ─┬─► LCD FIFO (wb_lcd ext port): live view / frozen capture

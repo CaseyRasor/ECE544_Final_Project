@@ -176,7 +176,7 @@
 /* Portrait: the landscape-flipped picture the other apps use, turned 90
  * degrees clockwise (each rotation step turns it 90 degrees clockwise).  If
  * the screen is upside down, use MBWB_LCD_ROTATION_PORTRAIT_FLIPPED. */
-#define LCD_ROTATION        MBWB_LCD_ROTATION_PORTRAIT
+#define LCD_ROTATION        MBWB_LCD_ROTATION_PORTRAIT_FLIPPED	/* LCD on JC, mounted turned 180 (2026-12-04) */
 /* LCD SPI clock = 100 MHz / (2 * (DIV + 1)): 1 = 25 MHz, 2 = 16.7 MHz, 3 = 12.5 MHz
  * (driver default).  A 320x320 image is 1.64 Mbit, so the LCD alone needs
  * 131 ms at 12.5 MHz but 66 ms at 25 MHz.  The ST7796S datasheet asks for
