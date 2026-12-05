@@ -28,6 +28,9 @@
  *        "CLASS <II> <class> <ms> ms PASS|FAIL|-\r\n"
  *      and keeps the result on screen for IMAGE_HOLD_MS before it looks at
  *      the next mailbox (the ESP32 waits for STATUS_IMAGE meanwhile).
+ *      RGB565 frames with LL=0xFF use video mode. Selector DD=0x80 adds a
+ *      little-endian CRC-32 trailer and acknowledges before the LCD completes.
+ *      USER bit 7 advertises this selector; USER[15:8] counts LCD completions.
  *
  * Demo modes (slide switches, read at the start of each image; LEDs 0-5 show
  * them).  All switches down is the fastest version; each switch up turns one
@@ -105,6 +108,7 @@
 #include "FreeRTOS.h"
 #include "MBWB_BIO.h"
 #include "task.h"
+#include "queue.h"
 #include "MBWB_CNN.h"
 #include "MBWB_ESPSPI.h"
 #ifdef ENABLE_JPEG_UPLOAD
@@ -180,11 +184,17 @@
 #define STATUS_IMAGE        0x0004U
 #define STATUS_RGB888       0x0008U         /* capability, always advertised */
 #define STATUS_QUAD         0x0010U         /* ESP32 may send quad writes (v2.0) */
+#define STATUS_VIDEO        0x0040U         /* RGB565 with the live-video label */
+#define STATUS_PIPELINE     0x0080U         /* video CRC trailer and LCD counter */
+#define VIDEO_LABEL         0xFFU
+#define VIDEO_DEPTH         0x80U          /* RGB565 with CRC trailer */
+#define VIDEO_CRC_RESIDUE   0x2144DF1CU     /* CRC-32 of data + its little-endian CRC */
 #define MBOX_CMD(w)         ((w) >> 24)
 #define MBOX_IMAGE          0x02U
 #define MBOX_JPEG           0x03U
 #ifdef ENABLE_JPEG_UPLOAD
 #define STATUS_JPEG         0x0020U
+#define STATUS_JPEG_VIDEO   0x0002U
 static union {
     u32 words[JPEG_FRAME_MAX_BYTES / sizeof(u32)];
     u8 bytes[JPEG_FRAME_MAX_BYTES];
@@ -192,7 +202,10 @@ static union {
 #else
 #define STATUS_JPEG         0U
 #endif
-#define STATUS_IDLE         (STATUS_READY | STATUS_RGB888 | STATUS_JPEG)
+#ifndef STATUS_JPEG_VIDEO
+#define STATUS_JPEG_VIDEO   0U
+#endif
+#define STATUS_IDLE         (STATUS_READY | STATUS_RGB888 | STATUS_JPEG | STATUS_JPEG_VIDEO | STATUS_VIDEO | STATUS_PIPELINE)
 
 /*
  * Stopwatch: AXI timer 0, counter 1, counting up and wrapping (42.9 s at
@@ -222,7 +235,17 @@ static u32  crc_tab[4][256];                             /* slice-by-4 tables */
 static u32  row_words[IMG_ROW_BYTES / 4U];               /* one row off the wire */
 #define     row_bytes ((u8 *)row_words)                  /* same row as bytes */
 static u16  row_px[IMG_W] __attribute__((aligned(4)));  /* streaming: one LCD row */
-static u16  frame[IMG_W * IMG_H];                        /* RGB565 image, 200 KB, DDR2 */
+static u16  frames[2][IMG_W * IMG_H] __attribute__((aligned(4)));
+static u16 *frame = frames[0];                           /* receive task's current slot */
+static QueueHandle_t free_frames, display_frames;
+static bool video_layout;
+static u8 displayed_count;
+static u16 link_status;
+
+typedef struct {
+    u16 *pixels;
+    u8 cls, clock_divider;
+} DisplayFrame;
 
 /* Demo modes, read from the switches at the start of each image. */
 typedef struct {
@@ -561,6 +584,34 @@ static void reply(const char *text)
     MBWB_ESPSPI_writeString(text);
 }
 
+static void reply_class(u32 index, const char *label, u32 ms10, const char *verdict)
+{
+    Str result;
+    s_reset(&result);
+    s_str(&result, "CLASS "); s_uint(&result, index); s_str(&result, " ");
+    s_str(&result, label); s_str(&result, " "); s_ms10(&result, ms10);
+    s_str(&result, " ms "); s_str(&result, verdict); s_str(&result, "\r\n");
+    reply(result.buf);
+}
+
+static void reply_timing(const char *tag, u32 index, u32 first, u32 second)
+{
+    Str result;
+    s_reset(&result);
+    s_str(&result, tag); s_str(&result, " "); s_uint(&result, index);
+    s_str(&result, " "); s_uint(&result, first);
+    s_str(&result, " "); s_uint(&result, second); s_str(&result, "\r\n");
+    reply(result.buf);
+}
+
+static void set_link_status(u16 status)
+{
+    taskENTER_CRITICAL();
+    link_status = status;
+    MBWB_ESPSPI_setUserStatus(status | ((u16)displayed_count << 8));
+    taskEXIT_CRITICAL();
+}
+
 /* ---------------- CNN ---------------- */
 
 /* Stopwatch reading taken in the ISR: the moment the CNN reports done. */
@@ -673,13 +724,44 @@ static void lcd_draw_frame(u32 rows)
     MBWB_LCD_writePixels(frame, rows * IMG_W);
 }
 
+static void display_task(void *unused)
+{
+    (void)unused;
+    for (;;) {
+        DisplayFrame job;
+        xQueueReceive(display_frames, &job, portMAX_DELAY);
+        if (lcd_ok) {
+            MBWB_LCD_setClockDivider(job.clock_divider);
+            if (!video_layout) {
+                lcd_box(0, 0, LCD_W, LCD_PANEL_H, "LIVE VIDEO", LCD_TEXT, 2U);
+                MBWB_LCD_fillRect(0, LCD_BOTTOM_Y, LCD_W, LCD_PANEL_H, LCD_BG);
+                video_layout = true;
+            }
+            MBWB_LCD_setWindow(LCD_IMG_X, LCD_IMG_Y, LCD_IMG_X + IMG_W - 1U,
+                               LCD_IMG_Y + IMG_H - 1U);
+            for (u32 row = 0; row < IMG_H; row++) {
+                MBWB_LCD_writePixels(job.pixels + row * IMG_W, IMG_W);
+                taskYIELD();   /* give the receiver a turn while the LCD FIFO drains */
+            }
+            lcd_box(0, LCD_BOTTOM_Y, LCD_W, 22, class_names[job.cls], LCD_TEXT, 2U);
+            MBWB_LCD_waitIdle();
+
+            taskENTER_CRITICAL();
+            displayed_count++;
+            MBWB_ESPSPI_setUserStatus(link_status | ((u16)displayed_count << 8));
+            taskEXIT_CRITICAL();
+        }
+        xQueueSend(free_frames, &job.pixels, portMAX_DELAY);
+    }
+}
+
 /* Read the demo switches, show them on LEDs 0-5 and apply them. */
-static void read_mode(u32 index)
+static void read_mode(u32 index, bool video)
 {
     u16 sw = MBWB_BIO_getSwitches() & SW_MODES;
 
     mode.sw         = sw;
-    mode.buffered   = (sw & SW_STREAM) == 0U;
+    mode.buffered   = video || (sw & SW_STREAM) == 0U;
     mode.lcd_fast   = (sw & SW_LCD_SLOW) == 0U;
     mode.fifo_words = (sw & SW_FIFO_BYTES) == 0U;
     mode.crc4       = (sw & SW_CRC_BYTES) == 0U;
@@ -690,10 +772,11 @@ static void read_mode(u32 index)
     mode.hw_down    = (sw & SW_DOWN_SW) == 0U;
     MBWB_BIO_setLEDs(sw);
 
-    if (lcd_ok) MBWB_LCD_setClockDivider(mode.lcd_fast ? LCD_CLKDIV : LCD_CLKDIV_SLOW);
+    if (lcd_ok && !video) MBWB_LCD_setClockDivider(mode.lcd_fast ? LCD_CLKDIV : LCD_CLKDIV_SLOW);
     if (mode.caches && !caches_on) caches_enable();
     else if (!mode.caches && caches_on) caches_disable();
 
+    if (video) return;
     xil_printf("[img %lu] modes (SW8..0 = %c%c%c%c%c%c%c%c%c): %s, SPI %s, LCD %s MHz, FIFO %s, "
                "CRC %s, downscale %s, caches %s\r\n", (unsigned long)index,
                (sw & 0x100U) ? '1' : '0', (sw & 0x80U) ? '1' : '0', (sw & 0x40U) ? '1' : '0',
@@ -732,8 +815,20 @@ static bool receive_jpeg_payload(u32 *got, u32 *crc)
 }
 #endif
 
-static void receive_image(u32 index, u32 label, u32 depth, bool jpeg)
+/* Only the receive task submits display work. Taking both slots is a barrier
+ * before it draws a photo or acknowledges a legacy video frame. */
+static void wait_for_display(void)
 {
+    u16 *first, *second;
+    xQueueReceive(free_frames, &first, portMAX_DELAY);
+    xQueueReceive(free_frames, &second, portMAX_DELAY);
+    xQueueSend(free_frames, &first, 0);
+    xQueueSend(free_frames, &second, 0);
+}
+
+static void receive_image(u32 index, u32 label, u32 depth, bool jpeg, bool pipeline)
+{
+    const bool video = depth == 16U && label == VIDEO_LABEL;
     /* Bytes per row on the wire: 640 (RGB565) or 960 (RGB888), no padding. */
     const u32 row_length = IMG_W * (depth == 24U ? 3U : 2U);
     u32 crc = 0xFFFFFFFFU;
@@ -742,14 +837,33 @@ static void receive_image(u32 index, u32 label, u32 depth, bool jpeg)
     bool ok = true;
     Str s;
 
-    xil_printf("[img %lu] receiving (expected %s)...\r\n", (unsigned long)index,
-               (label < 4U) ? class_names[label] : "?");
-    read_mode(index);
+    if (video) {
+        DisplayFrame pending;
+        /* Claim an undisplayed frame before advertising STATUS_IMAGE. The
+         * display task claims jobs from this same queue, so a buffer it has
+         * started drawing cannot be reclaimed here. If the display finishes
+         * during the write, it waits for the newly validated job. */
+        if (pipeline && xQueueReceive(display_frames, &pending, 0) == pdPASS) {
+            frame = pending.pixels;
+        } else {
+            xQueueReceive(free_frames, &frame, portMAX_DELAY);
+        }
+    } else {
+        /* Wait for any queued video before using its buffers or LCD. */
+        wait_for_display();
+        frame = frames[0];
+    }
+    read_mode(index, video);
     if (jpeg) mode.buffered = true;
 
     /* Side panels first: once the window is set, only pixels may follow. */
-    lcd_top(index, label);
-    lcd_bottom_state("rx...", LCD_BUSY);
+    if (!video) {
+        video_layout = false;
+        xil_printf("[img %lu] receiving (expected %s)...\r\n", (unsigned long)index,
+                   (label < 4U) ? class_names[label] : "?");
+        lcd_top(index, label);
+        lcd_bottom_state("rx...", LCD_BUSY);
+    }
     if (lcd_ok && !mode.buffered) {
         MBWB_LCD_setWindow((u32)LCD_IMG_X, (u32)LCD_IMG_Y,
                            (u32)LCD_IMG_X + IMG_W - 1U, (u32)LCD_IMG_Y + IMG_H - 1U);
@@ -771,8 +885,7 @@ static void receive_image(u32 index, u32 label, u32 depth, bool jpeg)
     stopwatch_init();
     const u32 xfers0 = MBWB_ESPSPI_getTransferCount();
     u32 t_start = stopwatch_now();
-    MBWB_ESPSPI_setUserStatus(STATUS_IDLE | STATUS_IMAGE |
-                              (mode.quad ? STATUS_QUAD : 0U));
+    set_link_status(STATUS_IDLE | STATUS_IMAGE | (mode.quad ? STATUS_QUAD : 0U));
 
 #ifdef ENABLE_JPEG_UPLOAD
     if (jpeg) {
@@ -869,18 +982,30 @@ static void receive_image(u32 index, u32 label, u32 depth, bool jpeg)
         rx_t.crc  += tb - ta;
         rx_t.down += te - td;
         rx_t.load += tf - te;
+        if (video && (row % 4U) == 3U) taskYIELD();
     }
 
+    if (pipeline && !jpeg && ok) {
+        u8 trailer[4];
+        u32 trailer_bytes = 0;
+        ok = read_exact(trailer, sizeof(trailer), &trailer_bytes);
+        if (ok) {
+            u32 expected = (u32)trailer[0] | ((u32)trailer[1] << 8) |
+                           ((u32)trailer[2] << 16) | ((u32)trailer[3] << 24);
+            ok = mode.hw_crc ? MBWB_ESPSPI_getCrc() == VIDEO_CRC_RESIDUE : ~crc == expected;
+            crc = expected;
+        }
+    }
     u32 t_rx = stopwatch_now();
     const u32 xfers = (MBWB_ESPSPI_getTransferCount() - xfers0) & 0xFFFFU;
-    MBWB_ESPSPI_setUserStatus(STATUS_IDLE);
+    set_link_status(STATUS_IDLE);
 
     if (!ok) {
         /* Partial rows were not CRC'd; report what arrived and drop any stragglers. */
         vTaskDelay(pdMS_TO_TICKS(100));
         MBWB_ESPSPI_flushRx();
     }
-    if (!jpeg) crc = mode.hw_crc ? MBWB_ESPSPI_getCrc() : ~crc;
+    if (!jpeg && !pipeline) crc = mode.hw_crc ? MBWB_ESPSPI_getCrc() : ~crc;
 
     /* The hardware downscaler must have written the whole CNN input (the
      * CNN would refuse START otherwise).  Then stop it until the next image. */
@@ -906,7 +1031,9 @@ static void receive_image(u32 index, u32 label, u32 depth, bool jpeg)
             for (row = 0; row < IMG_H; row++)
                 downscale_row(row, 16U, &frame[row * IMG_W], mode.down_fast);
             if (cnn_ok) {
+                u32 load_start = stopwatch_now();
                 for (u32 y = 0; y < CNN_W; y++) cnn_load_row(y);
+                rx_t.load += stopwatch_now() - load_start;
             }
             s_reset(&s); s_ms10(&s, to_ms10(t_rx, decode_done));
             xil_printf("[img %lu] JPEG decode %s ms\r\n", (unsigned long)index, s.buf);
@@ -926,7 +1053,7 @@ static void receive_image(u32 index, u32 label, u32 depth, bool jpeg)
         s_str(&s, " bytes crc32="); s_hex8(&s, crc);
     }
     s_str(&s, "\r\n");
-    reply(s.buf);
+    if (!video) reply(s.buf);
 
     /* ---- START the CNN at once: its input was loaded row by row above ---- */
     bool classify = ok && cnn_ok;
@@ -939,14 +1066,38 @@ static void receive_image(u32 index, u32 label, u32 depth, bool jpeg)
         t_cnn = stopwatch_now();
         MBWB_CNN_Write(CNN_COMMAND, 1U);                    /* START */
     }
+    const u32 post_receive = t_cnn - t_rx;
+    const u32 post_load = jpeg ? rx_t.load : 0U;
+    const u32 processing = (post_receive > post_load ? post_receive - post_load : 0U) + rx_t.crc + rx_t.swap + rx_t.down;
+
+    if (video) {
+        bool done = false;
+        if (classify) {
+            done = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(CNN_TIMEOUT_MS)) != 0U;
+            MBWB_CNN_Write(CNN_IRQ_ENABLE, 0U);
+        }
+        if (!done || (irq_causes & 2U) != 0U) {
+            xQueueSend(free_frames, &frame, portMAX_DELAY);
+            s_reset(&s); s_str(&s, "VIDEO ERROR "); s_uint(&s, index); s_str(&s, "\r\n");
+            reply(s.buf);
+            return;
+        }
+
+        const DisplayFrame job = { frame, MBWB_CNN_Read(CNN_CLASS) & 3U,
+                                   mode.lcd_fast ? LCD_CLKDIV : LCD_CLKDIV_SLOW };
+        xQueueSend(display_frames, &job, portMAX_DELAY);
+        if (!pipeline) wait_for_display();
+        /* The display task owns this buffer; the next upload can start now. */
+        reply_timing("TIMING", index, to_ms10(0U, processing), to_ms10(0U, rx_t.load + (t_irq - t_cnn)));
+        reply_class(index, class_names[job.cls], to_ms10(t_start, t_irq), "-");
+        reply(s.buf);
+        return;
+    }
 
     /* ---- while the CNN runs: draw the image (buffered) or a status bar ---- */
     u32 t_ov0 = stopwatch_now();
-    if (mode.buffered) {
+    if (mode.buffered && !classify) {
         lcd_draw_frame(row);                /* the rows that arrived */
-    } else if (classify) {
-        lcd_bar("Classifying...", LCD_BUSY, NULL);
-        lcd_bottom_state("CNN...", LCD_BUSY);
     }
     u32 t_ov1 = stopwatch_now();
     s_reset(&s); s_ms10(&s, to_ms10(t_start, t_rx));
@@ -967,6 +1118,7 @@ static void receive_image(u32 index, u32 label, u32 depth, bool jpeg)
     u32 t_ov2 = stopwatch_now();
 
     if (!classify) {
+        reply_class(index, "unavailable", 0U, "-");
         lcd_bottom_state(ok ? "no CNN" : "FAILED", ok ? LCD_BUSY : LCD_BAD);
         sseg_blank(MBWB_SSEG_HI);
         if (ok) sseg_ms10(MBWB_SSEG_LO, to_ms10(t_start, t_rx));
@@ -984,7 +1136,7 @@ static void receive_image(u32 index, u32 label, u32 depth, bool jpeg)
         xil_printf("[img %lu] CNN %s (status 0x%08x, error 0x%08x)\r\n", (unsigned long)index,
                    done ? "error" : "timed out", (unsigned)MBWB_CNN_Read(CNN_STATUS),
                    (unsigned)MBWB_CNN_Read(CNN_ERROR));
-        reply("CLASS error\r\n");
+        reply_class(index, "unavailable", 0U, "-");
         lcd_bar("CNN error", LCD_BAD, NULL);
         lcd_bottom_state("FAILED", LCD_BAD);
         sseg_err(MBWB_SSEG_HI);
@@ -1005,6 +1157,10 @@ static void receive_image(u32 index, u32 label, u32 depth, bool jpeg)
     u32 cnn10   = to_ms10(t_cnn, t_done);
     const char *verdict = (label >= 4U) ? "-" : (cls == label) ? "PASS" : "FAIL";
     u16 color = (label >= 4U) ? LCD_TEXT : (cls == label) ? LCD_GOOD : LCD_BAD;
+    reply_timing("TIMING", index, to_ms10(0U, processing), to_ms10(0U, rx_t.load + (t_done - t_cnn)));
+    reply_class(index, class_names[cls], total10, verdict);
+    const u32 display_start = stopwatch_now();
+    if (mode.buffered) lcd_draw_frame(row);
 
     /* "Classified as cat" / "in 523.4 ms" */
     Str l1, l2;
@@ -1012,16 +1168,13 @@ static void receive_image(u32 index, u32 label, u32 depth, bool jpeg)
     s_reset(&l2); s_str(&l2, "in "); s_ms10(&l2, total10); s_str(&l2, " ms");
     lcd_bar(l1.buf, color, l2.buf);
     lcd_bottom_result(verdict, color, rx10, cnn10, scores);
+    if (lcd_ok) {
+        MBWB_LCD_waitIdle();
+        reply_timing("LCD", index, to_ms10(0U, rx_t.lcd + (stopwatch_now() - display_start)), 0U);
+    }
     sseg_ms10(MBWB_SSEG_HI, cnn10);         /* left: CNN */
     sseg_ms10(MBWB_SSEG_LO, rx10);          /* right: receive */
     u32 t_shown = stopwatch_now();
-
-    /* "CLASS <i> <class> <ms> ms <verdict>" for the ESP32 */
-    s_reset(&s);
-    s_str(&s, "CLASS "); s_uint(&s, index); s_str(&s, " ");
-    s_str(&s, class_names[cls]); s_str(&s, " ");
-    s_ms10(&s, total10); s_str(&s, " ms "); s_str(&s, verdict); s_str(&s, "\r\n");
-    reply(s.buf);
 
     /*
      * Console timeline (every interval from the same stopwatch):
@@ -1100,7 +1253,7 @@ static void image_task(void *unused)
     MBWB_ESPSPI_clearErrors(MBWB_ESPSPI_ERR_ALL);
     MBWB_ESPSPI_setAttentionAuto(true);         /* polled mode: no link interrupt */
     stopwatch_init();
-    MBWB_ESPSPI_setUserStatus(STATUS_IDLE);
+    set_link_status(STATUS_IDLE);
     (void)MBWB_SSEG_initialize(MBWB_SSEG_BASEADDR);
     sseg_ready();
     reply("FPGA image app ready\r\n");
@@ -1112,18 +1265,21 @@ static void image_task(void *unused)
                 /* Low mailbox byte = pixel depth.  The original sender leaves
                  * it 0 (RGB565); unsupported values start no receive. */
                 u32 depth = mailbox & 0xFFU;
-                if (depth == 0U) depth = 16U;
+                u32 label = (mailbox >> 8) & 0xFFU;
+                bool pipeline = depth == VIDEO_DEPTH && label == VIDEO_LABEL;
+                if (depth == 0U || pipeline) depth = 16U;
                 if (depth != 16U && depth != 24U) {
                     xil_printf("[mailbox] 0x%08x unsupported depth\r\n", (unsigned)mailbox);
                     reply("IMAGE error unsupported depth\r\n");
                     continue;
                 }
-                receive_image((mailbox >> 16) & 0xFFU, (mailbox >> 8) & 0xFFU, depth, false);
+                receive_image((mailbox >> 16) & 0xFFU, label, depth, false, pipeline);
                 continue;
             }
 #ifdef ENABLE_JPEG_UPLOAD
             if (MBOX_CMD(mailbox) == MBOX_JPEG && (mailbox & 0xFFU) == 0U) {
-                receive_image((mailbox >> 16) & 0xFFU, (mailbox >> 8) & 0xFFU, 16U, true);
+                const u32 label = (mailbox >> 8) & 0xFFU;
+                receive_image((mailbox >> 16) & 0xFFU, label, 16U, true, label == VIDEO_LABEL);
                 continue;
             }
 #endif
@@ -1186,7 +1342,15 @@ int main(void)
     /* CNN interrupt off until the handler is installed. */
     MBWB_CNN_Write(CNN_IRQ_ENABLE, 0U);
     MBWB_CNN_Write(CNN_IRQ_STATUS, 3U);
-    if (xTaskCreate(image_task, "image", 1024, NULL, tskIDLE_PRIORITY + 2, NULL) != pdPASS) return 1;
+    free_frames = xQueueCreate(2, sizeof(u16 *));
+    display_frames = xQueueCreate(1, sizeof(DisplayFrame));
+    if (!free_frames || !display_frames) return 1;
+    for (u32 slot = 0; slot < 2U; slot++) {
+        u16 *pixels = frames[slot];
+        xQueueSend(free_frames, &pixels, 0);
+    }
+    if (xTaskCreate(display_task, "display", 1024, NULL, tskIDLE_PRIORITY + 2, NULL) != pdPASS ||
+        xTaskCreate(image_task, "image", 1024, NULL, tskIDLE_PRIORITY + 2, NULL) != pdPASS) return 1;
     vTaskStartScheduler();
     return 2;
 }
