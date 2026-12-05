@@ -16,6 +16,10 @@
  *	o ST7796S SPI TFT LCD controller (replaces the 80 x 30 text VGA)
  *	o ESP32 SPI link (Wi-Fi co-processor; the ESP32 is the SPI master).  The
  *	  UART version (hdl/esp32_uart/wb_esp.sv) is kept for other projects.
+ *	o MobileNet CNN accelerator (region 5)
+ *	o OV5640 camera (region 6, hdl/camera/wb_camera.sv): live view straight
+ *	  into the LCD FIFO and captured frames into the ESP link's downscaler
+ *	  (CNN input).  No interrupt: software polls it.
  * and the wb_err peripheral which generates an wb acknowledge if no other peripheral is addressed
  *
  * Interrupts: o_irq0 = board I/O, o_irq1 = LCD, o_irq2 = ESP32 SPI link, o_irq3 = CNN
@@ -63,6 +67,10 @@ module wb_subsystem (
 
     // ESP32 SPI link
     ESP_SCLK, ESP_CS_N, ESP_MOSI, ESP_MISO, ESP_MISO_OE, ESP_IO1, ESP_IO2, ESP_IO3, ESP_ATTN,
+
+    // OV5640 camera
+    CAM_PCLK, CAM_VSYNC, CAM_HREF, CAM_D, CAM_XCLK, CAM_PWDN, CAM_RESET_LOW,
+    CAM_SIOC_LOW, CAM_SIOD_LOW, CAM_SIOD,
 
     // debug output
     wb_debug
@@ -135,6 +143,18 @@ module wb_subsystem (
     input  logic ESP_IO3;		// quad data
     output logic ESP_ATTN;		// FPGA -> ESP32 attention request (active high)
 
+    // OV5640 camera (Pmods JA/JB); the open-drain pins are built at the top level
+    input  logic       CAM_PCLK;
+    input  logic       CAM_VSYNC;
+    input  logic       CAM_HREF;
+    input  logic [7:0] CAM_D;
+    output logic       CAM_XCLK;
+    output logic       CAM_PWDN;	// high = power down
+    output logic       CAM_RESET_LOW;	// 1: pull RESETB low
+    output logic       CAM_SIOC_LOW;	// 1: pull SIOC low
+    output logic       CAM_SIOD_LOW;	// 1: pull SIOD low
+    input  logic       CAM_SIOD;	// SIOD pin, read back
+
     // debug outputs
     output logic [31:0] wb_debug;
 	
@@ -184,6 +204,20 @@ module wb_subsystem (
     // CNN input words from the ESP32 link's downscaler straight into the CNN
     logic	 ds_we;
     logic [31:0] ds_word;
+
+    logic o_cam_cyc, o_cam_stb, o_cam_we;
+    logic i_cam_ack;
+    logic [3:0] o_cam_sel;
+    logic [31:0] o_cam_addr, o_cam_data;
+    logic [31:0] i_cam_data;
+
+    // camera -> LCD FIFO (live view) and camera -> downscaler (capture)
+    logic        cam_lcd_wr;
+    logic [35:0] cam_lcd_entry;
+    logic        lcd_fifo_full;
+    logic [15:0] lcd_fifo_level;
+    logic        cam_ds_sel, cam_ds_valid;
+    logic [7:0]  cam_ds_byte;
 
     // ------------------------------------------------------------
     // RGB LED port mapping
@@ -276,6 +310,16 @@ module wb_subsystem (
 	.o_s5_sel(o_cnn_sel),
 	.i_s5_ack(i_cnn_ack),
 	.i_s5_data(i_cnn_data),
+
+	// Device 6: OV5640 camera
+	.o_s6_cyc(o_cam_cyc),
+	.o_s6_stb(o_cam_stb),
+	.o_s6_we(o_cam_we),
+	.o_s6_addr(o_cam_addr),
+	.o_s6_data(o_cam_data),
+	.o_s6_sel(o_cam_sel),
+	.i_s6_ack(i_cam_ack),
+	.i_s6_data(i_cam_data),
 
         // Mux output
         .o_wb_ack(o_wb_ack),
@@ -387,7 +431,13 @@ module wb_subsystem (
 	.LCD_RST_N(LCD_RST_N),
 	.LCD_BL(LCD_BL),
 
-	.o_irq(lcd_irq)
+	.o_irq(lcd_irq),
+
+	// camera live view into the transmit FIFO
+	.i_ext_wr(cam_lcd_wr),
+	.i_ext_entry(cam_lcd_entry),
+	.o_fifo_full(lcd_fifo_full),
+	.o_fifo_level(lcd_fifo_level)
     );
 
     // ------------------------------------------------------------
@@ -423,6 +473,11 @@ module wb_subsystem (
 	.o_ds_we(ds_we),
 	.o_ds_word(ds_word),
 
+	// camera bytes for the downscaler (while CAM_CTRL.DS_OWN)
+	.i_ext_ds_sel(cam_ds_sel),
+	.i_ext_ds_valid(cam_ds_valid),
+	.i_ext_ds_byte(cam_ds_byte),
+
 	.o_irq(esp_irq)
     );
 
@@ -449,6 +504,45 @@ module wb_subsystem (
 
 	.i_px_we(ds_we),
 	.i_px_word(ds_word)
+    );
+
+    // ------------------------------------------------------------
+    // OV5640 camera (Device 6)
+    // ------------------------------------------------------------
+    wb_camera #(
+	.PIX_LG(10)		// 4 KB pixel FIFO (one RAMB36)
+    ) u_cam (
+	.i_clk(i_clk),
+	.i_reset(sysrst),
+
+	.i_wb_cyc(o_cam_cyc),
+	.i_wb_stb(o_cam_stb),
+	.i_wb_we(o_cam_we),
+	.i_wb_addr(o_cam_addr),
+	.i_wb_data(o_cam_data),
+	.i_wb_sel(o_cam_sel),
+	.o_wb_data(i_cam_data),
+	.o_wb_ack(i_cam_ack),
+
+	.CAM_PCLK(CAM_PCLK),
+	.CAM_VSYNC(CAM_VSYNC),
+	.CAM_HREF(CAM_HREF),
+	.CAM_D(CAM_D),
+	.CAM_XCLK(CAM_XCLK),
+	.CAM_PWDN(CAM_PWDN),
+	.CAM_RESET_LOW(CAM_RESET_LOW),
+	.CAM_SIOC_LOW(CAM_SIOC_LOW),
+	.CAM_SIOD_LOW(CAM_SIOD_LOW),
+	.CAM_SIOD(CAM_SIOD),
+
+	.o_lcd_wr(cam_lcd_wr),
+	.o_lcd_entry(cam_lcd_entry),
+	.i_lcd_full(lcd_fifo_full),
+	.i_lcd_level(lcd_fifo_level),
+
+	.o_ds_sel(cam_ds_sel),
+	.o_ds_valid(cam_ds_valid),
+	.o_ds_byte(cam_ds_byte)
     );
 
     // IRQs

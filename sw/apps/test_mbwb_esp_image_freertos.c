@@ -118,7 +118,7 @@
 #include "FreeRTOS.h"
 #include "MBWB_BIO.h"
 #include "task.h"
-#include "queue.h"
+#include "video_display.h"
 #include "MBWB_CNN.h"
 #include "MBWB_ESPSPI.h"
 #include "MBWB_HW.h"
@@ -145,7 +145,7 @@
 /* Portrait: the landscape-flipped picture the other apps use, turned 90
  * degrees clockwise (each rotation step turns it 90 degrees clockwise).  If
  * the screen is upside down, use MBWB_LCD_ROTATION_PORTRAIT_FLIPPED. */
-#define LCD_ROTATION        MBWB_LCD_ROTATION_PORTRAIT
+#define LCD_ROTATION        MBWB_LCD_ROTATION_PORTRAIT_FLIPPED	/* LCD on JC, mounted turned 180 (2026-12-04) */
 /* LCD SPI clock = 100 MHz / (2 * (DIV + 1)): 1 = 25 MHz, 2 = 16.7 MHz, 3 = 12.5 MHz
  * (driver default).  A 320x320 image is 1.64 Mbit, so the LCD alone needs
  * 131 ms at 12.5 MHz but 66 ms at 25 MHz.  The ST7796S datasheet asks for
@@ -238,15 +238,10 @@ static u32  row_words[IMG_ROW_BYTES / 4U];               /* one row off the wire
 static u16  row_px[IMG_W] __attribute__((aligned(4)));  /* streaming: one LCD row */
 static u16  frames[2][IMG_W * IMG_H] __attribute__((aligned(4)));
 static u16 *frame = frames[0];                           /* receive task's current slot */
-static QueueHandle_t free_frames, display_frames;
+static VideoDisplay video_display;
 static bool video_layout;
 static u8 displayed_count;
 static u16 link_status;
-
-typedef struct {
-    u16 *pixels;
-    u8 cls, clock_divider;
-} DisplayFrame;
 
 /* Demo modes, read from the switches at the start of each image. */
 typedef struct {
@@ -730,7 +725,7 @@ static void display_task(void *unused)
     (void)unused;
     for (;;) {
         DisplayFrame job;
-        xQueueReceive(display_frames, &job, portMAX_DELAY);
+        xQueueReceive(video_display.pending, &job, portMAX_DELAY);
         if (lcd_ok) {
             MBWB_LCD_setClockDivider(job.clock_divider);
             if (!video_layout) {
@@ -738,12 +733,7 @@ static void display_task(void *unused)
                 MBWB_LCD_fillRect(0, LCD_BOTTOM_Y, LCD_W, LCD_PANEL_H, LCD_BG);
                 video_layout = true;
             }
-            MBWB_LCD_setWindow(LCD_IMG_X, LCD_IMG_Y, LCD_IMG_X + IMG_W - 1U,
-                               LCD_IMG_Y + IMG_H - 1U);
-            for (u32 row = 0; row < IMG_H; row++) {
-                MBWB_LCD_writePixels(job.pixels + row * IMG_W, IMG_W);
-                taskYIELD();   /* give the receiver a turn while the LCD FIFO drains */
-            }
+            video_display_draw(&job, LCD_IMG_X, LCD_IMG_Y, IMG_W, IMG_H);
             lcd_box(0, LCD_BOTTOM_Y, LCD_W, 22, class_names[job.cls], LCD_TEXT, 2U);
             MBWB_LCD_waitIdle();
 
@@ -752,7 +742,7 @@ static void display_task(void *unused)
             MBWB_ESPSPI_setUserStatus(link_status | ((u16)displayed_count << 8));
             taskEXIT_CRITICAL();
         }
-        xQueueSend(free_frames, &job.pixels, portMAX_DELAY);
+        video_display_release(&video_display, job.pixels);
     }
 }
 
@@ -838,17 +828,6 @@ static bool jpeg_wait(u32 len, bool need_ds)
     }
 }
 
-/* Only the receive task submits display work. Taking both slots is a barrier
- * before it draws a photo or acknowledges a legacy video frame. */
-static void wait_for_display(void)
-{
-    u16 *first, *second;
-    xQueueReceive(free_frames, &first, portMAX_DELAY);
-    xQueueReceive(free_frames, &second, portMAX_DELAY);
-    xQueueSend(free_frames, &first, 0);
-    xQueueSend(free_frames, &second, 0);
-}
-
 static void receive_image(u32 index, u32 label, u32 depth, bool jpeg, bool pipeline)
 {
     const bool video = depth == 16U && label == VIDEO_LABEL;
@@ -861,19 +840,10 @@ static void receive_image(u32 index, u32 label, u32 depth, bool jpeg, bool pipel
     Str s;
 
     if (video) {
-        DisplayFrame pending;
-        /* Claim an undisplayed frame before advertising STATUS_IMAGE. The
-         * display task claims jobs from this same queue, so a buffer it has
-         * started drawing cannot be reclaimed here. If the display finishes
-         * during the write, it waits for the newly validated job. */
-        if (pipeline && xQueueReceive(display_frames, &pending, 0) == pdPASS) {
-            frame = pending.pixels;
-        } else {
-            xQueueReceive(free_frames, &frame, portMAX_DELAY);
-        }
+        frame = video_display_acquire(&video_display, pipeline);
     } else {
         /* Wait for any queued video before using its buffers or LCD. */
-        wait_for_display();
+        video_display_wait(&video_display);
         frame = frames[0];
     }
     read_mode(index, video);
@@ -1092,7 +1062,7 @@ static void receive_image(u32 index, u32 label, u32 depth, bool jpeg, bool pipel
             MBWB_CNN_Write(CNN_IRQ_ENABLE, 0U);
         }
         if (!done || (irq_causes & 2U) != 0U) {
-            xQueueSend(free_frames, &frame, portMAX_DELAY);
+            video_display_release(&video_display, frame);
             s_reset(&s); s_str(&s, "VIDEO ERROR "); s_uint(&s, index); s_str(&s, "\r\n");
             reply(s.buf);
             return;
@@ -1100,8 +1070,8 @@ static void receive_image(u32 index, u32 label, u32 depth, bool jpeg, bool pipel
 
         const DisplayFrame job = { frame, MBWB_CNN_Read(CNN_CLASS) & 3U,
                                    mode.lcd_fast ? LCD_CLKDIV : LCD_CLKDIV_SLOW };
-        xQueueSend(display_frames, &job, portMAX_DELAY);
-        if (!pipeline) wait_for_display();
+        video_display_submit(&video_display, &job);
+        if (!pipeline) video_display_wait(&video_display);
         /* The display task owns this buffer; the next upload can start now. */
         reply_timing("TIMING", index, to_ms10(0U, processing), to_ms10(0U, rx_t.load + (t_irq - t_cnn)));
         reply_class(index, class_names[job.cls], to_ms10(t_start, t_irq), "-");
@@ -1355,13 +1325,7 @@ int main(void)
     /* CNN interrupt off until the handler is installed. */
     MBWB_CNN_Write(CNN_IRQ_ENABLE, 0U);
     MBWB_CNN_Write(CNN_IRQ_STATUS, 3U);
-    free_frames = xQueueCreate(2, sizeof(u16 *));
-    display_frames = xQueueCreate(1, sizeof(DisplayFrame));
-    if (!free_frames || !display_frames) return 1;
-    for (u32 slot = 0; slot < 2U; slot++) {
-        u16 *pixels = frames[slot];
-        xQueueSend(free_frames, &pixels, 0);
-    }
+    if (!video_display_init(&video_display, frames[0], frames[1])) return 1;
     if (xTaskCreate(display_task, "display", 1024, NULL, tskIDLE_PRIORITY + 2, NULL) != pdPASS ||
         xTaskCreate(image_task, "image", 1024, NULL, tskIDLE_PRIORITY + 2, NULL) != pdPASS) return 1;
     vTaskStartScheduler();

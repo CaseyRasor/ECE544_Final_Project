@@ -2,8 +2,8 @@
  * @file	wb_lcd.sv
  * @brief	Wishbone peripheral for an ST7796S SPI TFT LCD (320 x 480, RGB565)
  *
- * @date	16-Nov-2026
- * @version	1.0
+ * @date	03-Dec-2026
+ * @version	1.1
  *
  * @detail
  * Replaces the wb_vga text-mode peripheral in the MBC_WB system.  The hardware
@@ -35,6 +35,15 @@
  *   0x1C LCD_FILL     WO  [15:0] push pixel repeated LCD_FILLCNT times (DC = 1)
  *   0x20 LCD_ID       RO  32'h3737_3936 ("7796")
  *   0x24 LCD_FIFOSZ   RO  FIFO depth in entries
+ *
+ * External write port (v1.1): i_ext_wr pushes i_ext_entry (an entry in the
+ * FIFO format of lcd_spi_engine.sv) straight into the FIFO.  wb_camera uses
+ * it for the live camera view: a RAMWR command and then the pixels of each
+ * frame, with no CPU writes.  The external writer checks o_fifo_full first;
+ * a write while the FIFO is full is ignored.  It has priority over a bus push
+ * in the same cycle, which then waits like a push into a full FIFO.  Software
+ * must not push LCD entries while the camera is streaming (they would land
+ * between pixels).  Tie i_ext_wr to 0 when unused.
  *
  * Bus notes:
  *   - The AXI-Lite -> Wishbone bridge is a pipelined master that holds STB for
@@ -73,7 +82,13 @@ module wb_lcd #(
     output logic        LCD_BL,
 
     // interrupt (level, active high)
-    output logic        o_irq
+    output logic        o_irq,
+
+    // external FIFO writer (wb_camera), see the header
+    input  logic        i_ext_wr,
+    input  logic [35:0] i_ext_entry,
+    output logic        o_fifo_full,
+    output logic [15:0] o_fifo_level
 );
 
     //--------------------------------------------------------------------------
@@ -156,10 +171,18 @@ module wb_lcd #(
     logic new_push;
     assign new_push = wb_access && i_wb_we && is_push_reg && !pend;
 
+    // A bus push may use the FIFO this cycle unless the external port does.
+    logic bus_space;
+    assign bus_space = !fifo_full && !i_ext_wr;
+
     always_comb begin
         fifo_wr  = 1'b0;
         fifo_din = bus_entry;
-        if (pend) begin
+        if (i_ext_wr) begin
+            fifo_wr  = !fifo_full;
+            fifo_din = i_ext_entry;
+        end
+        else if (pend) begin
             fifo_wr  = !fifo_full;
             fifo_din = pend_entry;
         end
@@ -167,6 +190,9 @@ module wb_lcd #(
             fifo_wr  = !fifo_full;
         end
     end
+
+    assign o_fifo_full  = fifo_full;
+    assign o_fifo_level = 16'(fifo_level);
 
     //--------------------------------------------------------------------------
     // Wishbone register logic
@@ -192,7 +218,7 @@ module wb_lcd #(
 
             if (pend) begin
                 // waiting for FIFO space for a previously captured push
-                if (!fifo_full) begin
+                if (bus_space) begin
                     pend     <= 1'b0;
                     o_wb_ack <= 1'b1;
                 end
@@ -202,7 +228,7 @@ module wb_lcd #(
 
                 if (i_wb_we) begin
                     if (is_push_reg) begin
-                        if (fifo_full) begin
+                        if (!bus_space) begin
                             pend       <= 1'b1;	// hold ACK until pushed
                             pend_entry <= bus_entry;
                         end

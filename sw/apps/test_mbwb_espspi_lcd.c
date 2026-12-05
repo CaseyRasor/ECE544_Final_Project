@@ -52,7 +52,7 @@
 /*  Configuration                                                             */
 /* -------------------------------------------------------------------------- */
 
-#define TEST_LCD_ROTATION             MBWB_LCD_ROTATION_LANDSCAPE_FLIPPED
+#define TEST_LCD_ROTATION             MBWB_LCD_ROTATION_LANDSCAPE   /* LCD on JC, turned 180 (2026-12-04) */
 
 /* Screen layout */
 #define TEST_LCD_BAR_HEIGHT           28        /* header and footer bars */
