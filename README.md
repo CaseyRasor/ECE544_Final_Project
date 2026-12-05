@@ -195,10 +195,14 @@ vivado -mode batch -source scripts/build_fpga.tcl -tclargs /path/to/ip_repo buil
 Omit the last argument if Vivado already has the board files. On Windows,
 use a workspace path without spaces for Vivado's child runs.
 
-The `ddr2_test` Vitis launcher programs the bitstream from the default
-`build/fpga128/impl` output directory. Rebuild the MicroBlaze application
-before launching. At startup, the serial console should show
-`CNN         ID 0x434E4E34 ok`.
+The `ddr2_test` Vitis launcher programs the bitstream in
+`ddr2_test/_ide/bitstream` and loads `ddr2_test/build/ddr2_test.elf`.
+Rebuild `ddr2_test` before launching the browser video demo. The prebuilt
+`build/fpga128/impl/ddr2_test_128.elf` predates browser video support.
+The `camera_app` and `software_CNN` applications accept browser photos.
+Run the current `ddr2_test` for live browser video, including on QSPI boot
+setups that load `software_CNN` by default. For JPEG video, the startup
+serial console should show `JPEG        hardware decoder present`.
 
 #### CNN clock (150 MHz)
 `clk_wiz_0` is instantiated in `hdl/mbc_wb_nexys4DDR.sv`, not in the block design, so no block-design change is needed:
