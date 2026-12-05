@@ -23,7 +23,8 @@
  *     3     0x30000   slave 3  - ST7796S SPI LCD
  *     4     0x40000   slave 4  - ESP32 SPI link
  *     5     0x50000   slave 5  - MobileNet CNN (RTL in Verilog-MobileNet)
- *     6-7   0x60000+  wb_err   - free
+ *     6     0x60000   slave 6  - OV5640 camera (wb_camera)
+ *     7     0x70000   wb_err   - free
  *
  * The axlite2wbsp address segment in the block design must cover all regions
  * that are used: 256K reaches regions 0-3, 512K reaches regions 0-7.
@@ -120,6 +121,16 @@ module wb_mux #(
     input  logic            i_s5_ack,
     input  logic [DW-1:0]   i_s5_data,
 
+    // Slave 6 (OV5640 camera)
+    output logic            o_s6_cyc,
+    output logic            o_s6_stb,
+    output logic            o_s6_we,
+    output logic [AW-1:0]   o_s6_addr,
+    output logic [DW-1:0]   o_s6_data,
+    output logic [DW/8-1:0] o_s6_sel,
+    input  logic            i_s6_ack,
+    input  logic [DW-1:0]   i_s6_data,
+
     // Muxed output to master
     output logic            o_wb_ack,
     output logic            o_wb_stall,	// high while a request waits for its ACK
@@ -131,6 +142,7 @@ module wb_mux #(
     localparam logic [2:0] R_S3 = 3'd3;
     localparam logic [2:0] R_S4 = 3'd4;
     localparam logic [2:0] R_S5 = 3'd5;
+    localparam logic [2:0] R_S6 = 3'd6;
 
     // Retain one accepted request until its ACK (see header) and stall the
     // bridge meanwhile.  bus_* is what the slaves and the decoder see.
@@ -165,7 +177,7 @@ module wb_mux #(
 
     // Decode 64 KB regions using address bits [18:16] of the retained request
     logic [2:0] region;
-    logic       sel_s0, sel_s1, sel_s3, sel_s4, sel_s5, sel_err;
+    logic       sel_s0, sel_s1, sel_s3, sel_s4, sel_s5, sel_s6, sel_err;
 
     assign region  = bus_addr[18:16];
     assign sel_s0  = (region == R_S0);
@@ -173,7 +185,8 @@ module wb_mux #(
     assign sel_s3  = (region == R_S3);
     assign sel_s4  = (region == R_S4);
     assign sel_s5  = (region == R_S5);
-    assign sel_err = !(sel_s0 || sel_s1 || sel_s3 || sel_s4 || sel_s5);
+    assign sel_s6  = (region == R_S6);
+    assign sel_err = !(sel_s0 || sel_s1 || sel_s3 || sel_s4 || sel_s5 || sel_s6);
 
     // Drive all slave address/data lines
     assign o_s0_addr  = bus_addr;
@@ -182,6 +195,7 @@ module wb_mux #(
     assign o_s3_addr  = bus_addr;
     assign o_s4_addr  = bus_addr;
     assign o_s5_addr  = bus_addr;
+    assign o_s6_addr  = bus_addr;
 
     assign o_s0_data  = bus_data;
     assign o_s1_data  = bus_data;
@@ -189,6 +203,7 @@ module wb_mux #(
     assign o_s3_data  = bus_data;
     assign o_s4_data  = bus_data;
     assign o_s5_data  = bus_data;
+    assign o_s6_data  = bus_data;
 
     assign o_s0_sel   = bus_sel;
     assign o_s1_sel   = bus_sel;
@@ -196,6 +211,7 @@ module wb_mux #(
     assign o_s3_sel   = bus_sel;
     assign o_s4_sel   = bus_sel;
     assign o_s5_sel   = bus_sel;
+    assign o_s6_sel   = bus_sel;
 
     // Generate cyc/stb/we per slave
     assign o_s0_cyc  = i_wb_cyc && sel_s0;
@@ -222,6 +238,10 @@ module wb_mux #(
     assign o_s5_stb  = bus_stb && sel_s5;
     assign o_s5_we   = bus_we;
 
+    assign o_s6_cyc  = i_wb_cyc && sel_s6;
+    assign o_s6_stb  = bus_stb && sel_s6;
+    assign o_s6_we   = bus_we;
+
     // ACK mux
     always_comb begin
         case (region)
@@ -230,6 +250,7 @@ module wb_mux #(
             R_S3:    slave_ack = i_s3_ack;
             R_S4:    slave_ack = i_s4_ack;
             R_S5:    slave_ack = i_s5_ack;
+            R_S6:    slave_ack = i_s6_ack;
             default: slave_ack = i_err_ack;
         endcase
     end
@@ -242,6 +263,7 @@ module wb_mux #(
             R_S3:    o_wb_data = i_s3_data;
             R_S4:    o_wb_data = i_s4_data;
             R_S5:    o_wb_data = i_s5_data;
+            R_S6:    o_wb_data = i_s6_data;
             default: o_wb_data = i_err_data;
         endcase
     end

@@ -1,5 +1,5 @@
 @echo off
-REM Run the wb_lcd testbench with the Vivado simulator (xsim).
+REM Run the system testbench (wb_subsystem: LCD, ESP link, CNN, camera wiring) with xsim.
 REM Usage: run from the sim directory:  run_sim.bat
 if not defined VIVADO_BIN set VIVADO_BIN=C:\AMDDesignTools\2026.1\Vivado\bin
 set HDL=..\hdl
@@ -10,6 +10,9 @@ copy /y %CNN%\generated\qparams.mem . >nul || exit /b 1
 copy /y %CNN%\generated\pixels.mem  . >nul || exit /b 1
 copy /y %CNN%\generated\weights.mem . >nul || exit /b 1
 copy /y %CNN%\generated\biases.mem  . >nul || exit /b 1
+
+REM wb_esp_spi includes the JPEG decoder (JPEG = 1 in wb_subsystem).
+for %%f in (%HDL%\jpeg\core_jpeg\*.v) do call %VIVADO_BIN%\xvlog.bat %%f || exit /b 1
 
 REM CNN_FAST_SIM selects the cycle-equivalent weight ROM model (see Verilog-MobileNet docs).
 call %VIVADO_BIN%\xvlog.bat -sv -d CNN_FAST_SIM -i %CNN%\generated ^
@@ -30,7 +33,13 @@ call %VIVADO_BIN%\xvlog.bat -sv -d CNN_FAST_SIM -i %CNN%\generated ^
   %HDL%\lcd\wb_lcd.sv ^
   %HDL%\esp32_spi\esp_spi_slave.sv ^
   %HDL%\esp32_spi\esp_downscale.sv ^
+  %HDL%\jpeg\jpeg_raster.sv ^
+  %HDL%\jpeg\jpeg_rx.sv ^
   %HDL%\esp32_spi\wb_esp_spi.sv ^
+  %HDL%\camera\cam_dvp_rx.sv ^
+  %HDL%\camera\cam_sccb.sv ^
+  %HDL%\camera\cam_testpattern.sv ^
+  %HDL%\camera\wb_camera.sv ^
   %HDL%\wishbone\wb_subsystem.sv ^
   tb_wb_lcd.sv || exit /b 1
 call %VIVADO_BIN%\xvlog.bat %VIVADO_BIN%\..\data\verilog\src\glbl.v || exit /b 1

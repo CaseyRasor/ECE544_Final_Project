@@ -89,7 +89,8 @@ module tb_wb_esp_spi;
         .i_wb_data(wdata), .i_wb_sel(4'hF), .o_wb_data(rdata), .o_wb_ack(ack),
         .ESP_SCLK(sclk), .ESP_CS_N(cs_n), .ESP_MOSI(mosi), .ESP_MISO(miso_out),
         .ESP_MISO_OE(miso_oe), .ESP_IO1(io1_pin), .ESP_IO2(io2), .ESP_IO3(io3),
-        .ESP_ATTN(attn), .o_ds_we(ds_we), .o_ds_word(ds_word), .o_irq(irq)
+        .ESP_ATTN(attn), .o_ds_we(ds_we), .o_ds_word(ds_word),
+        .i_ext_ds_sel(1'b0), .i_ext_ds_valid(1'b0), .i_ext_ds_byte(8'h00), .o_irq(irq)
     );
 
     int errors = 0;

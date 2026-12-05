@@ -3,7 +3,7 @@
  * @brief	Wishbone SPI-slave peripheral for an ESP32 Wi-Fi co-processor link
  *
  * @date	03-Dec-2026
- * @version	2.2
+ * @version	2.3
  *
  * @detail
  * The ESP32 is the SPI master (mode 0, MSB first) and the FPGA is the slave.
@@ -158,6 +158,12 @@
  * (o_ds_we / o_ds_word, one word at a time in ascending order).  Software then
  * only copies the pixels out of the FIFO for the LCD.
  *
+ * Camera input (v2.3): while i_ext_ds_sel is high (wb_camera CAM_CTRL.DS_OWN),
+ * the downscaler takes its bytes from i_ext_ds_valid / i_ext_ds_byte (RGB565,
+ * high byte first) instead of the SPI payload or the JPEG decoder; DSCTRL
+ * and DSCOUNT work as before (DEPTH24 is ignored).  Tie i_ext_ds_sel to 0
+ * when there is no camera.
+ *
  * SPI timing: see esp_spi_slave.sv (v1.2: MISO flip-flop clocked by SCLK).
  * SCLK <= 25 MHz; the ESP32 uploader runs it at 20 MHz.
  */
@@ -199,6 +205,11 @@ module wb_esp_spi #(
     // CNN input words from the downscaler (to wb_cnn)
     output logic        o_ds_we,
     output logic [31:0] o_ds_word,
+
+    // camera bytes for the downscaler (wb_camera), used while i_ext_ds_sel
+    input  logic        i_ext_ds_sel,
+    input  logic        i_ext_ds_valid,
+    input  logic [7:0]  i_ext_ds_byte,
 
     // interrupt (level, active high)
     output logic        o_irq
@@ -828,15 +839,18 @@ module wb_esp_spi #(
     //--------------------------------------------------------------------------
     // raw images: the payload bytes as they enter the RX FIFO; JPEG: the
     // decoded RGB565 bytes (at most one per clock, which esp_downscale takes)
-    assign ds_valid = jp_mode ? (jo_valid && jo_ready) : rx_wr;
-    assign ds_byte  = jp_mode ? jo_byte : spi_rx_byte;
+    // camera (v2.3): wb_camera's RGB565 bytes while it owns the downscaler
+    assign ds_valid = i_ext_ds_sel ? i_ext_ds_valid :
+                      jp_mode      ? (jo_valid && jo_ready) : rx_wr;
+    assign ds_byte  = i_ext_ds_sel ? i_ext_ds_byte :
+                      jp_mode      ? jo_byte : spi_rx_byte;
 
     esp_downscale u_ds (
         .i_clk     (i_clk),
         .i_rst     (i_reset),
         .i_start   (ds_start),
         .i_enable  (ds_en),
-        .i_depth24 (ds_depth24 && !jp_mode),
+        .i_depth24 (ds_depth24 && !jp_mode && !i_ext_ds_sel),
         .i_valid   (ds_valid),
         .i_byte    (ds_byte),
         .o_we      (o_ds_we),
