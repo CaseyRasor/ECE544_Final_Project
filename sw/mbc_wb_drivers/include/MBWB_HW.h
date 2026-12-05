@@ -93,6 +93,9 @@ extern "C" {
 #define MBWB_REG17  0x11U
 #define MBWB_REG18  0x12U
 #define MBWB_REG19  0x13U
+#define MBWB_REG20  0x14U
+#define MBWB_REG21  0x15U
+#define MBWB_REG22  0x16U
 
 #define MBWB_REG_OFFSET(RegIndex)    ((u32)(RegIndex) << 2U)
 
@@ -258,6 +261,9 @@ extern "C" {
 #define MBWB_ESPSPI_DSCOUNT_REG         MBWB_REG17  // byte offset 0x44  RO                    v2.0
 #define MBWB_ESPSPI_RXPIX32_REG         MBWB_REG18  // byte offset 0x48  RO (pops)             v2.0
 #define MBWB_ESPSPI_RXPIX888_REG        MBWB_REG19  // byte offset 0x4C  RO (pops 6 bytes)     v2.1
+#define MBWB_ESPSPI_JPEGLEN_REG         MBWB_REG20  // byte offset 0x50  RW                    v2.2
+#define MBWB_ESPSPI_JPEGCNT_REG         MBWB_REG21  // byte offset 0x54  RO                    v2.2
+#define MBWB_ESPSPI_JPEGSIZE_REG        MBWB_REG22  // byte offset 0x58  RO                    v2.2
 
 /* ESPSPI_CTRL fields */
 #define MBWB_ESPSPI_CTRL_RX_IRQ_EN_MASK    0x00000001U
@@ -297,6 +303,12 @@ extern "C" {
 #define MBWB_ESPSPI_DSCTRL_EN_MASK      0x00000001U  // process the payload bytes
 #define MBWB_ESPSPI_DSCTRL_DEPTH24_MASK 0x00000002U  // RGB888 (else RGB565)
 #define MBWB_ESPSPI_DSCTRL_DONE_MASK    0x00000100U  // RO: all 320 rows seen
+#define MBWB_ESPSPI_DSCTRL_JPEG_MASK    0x00000004U  // v2.2: RX FIFO holds a JPEG, hardware decodes it
+#define MBWB_ESPSPI_DSCTRL_PIXOUT_MASK  0x00000008U  // v2.2: decoded pixels also to the CPU (RXPIX32)
+#define MBWB_ESPSPI_DSCTRL_JDONE_MASK   0x00000200U  // RO v2.2: every decoded row sent on
+#define MBWB_ESPSPI_DSCTRL_JERROR_MASK  0x00000400U  // RO v2.2: decoder output out of range/order
+#define MBWB_ESPSPI_DSCTRL_JAVAIL_MASK  0x00000800U  // RO v2.2: this build has the JPEG decoder
+#define MBWB_ESPSPI_JPEGLEN_MASK        0x00FFFFFFU
 #define MBWB_ESPSPI_DSCOUNT_MASK        0x00003FFFU  // CNN words written (12288 per image)
 #define MBWB_ESPSPI_ID_VALUE            0x45535049U  // "ESPI"
 

@@ -10,16 +10,19 @@
  * in the ESP32 serial monitor.
  *
  * Also works with the Wi-Fi web uploader (PlatformIO/ESP32-image-uploader),
- * which can send RGB565, RGB888 or baseline JPEG over SPI.
+ * which can send RGB565, RGB888 or JPEG (compressed in the browser, decoded by
+ * the link's hardware JPEG decoder, wb_esp_spi v2.2).
  *
  * IMAGE protocol (must match PlatformIO/ESP32_bridge/src/main.c and
  * PlatformIO/ESP32-image-uploader/src/SpiLink.cpp):
  *   1. ESP32 mailbox 0x02IILLDD: II = image index, LL = expected class
- *      (0 bird, 1 cat, 2 dog, 3 horse, 0xFF unknown), DD = pixel depth:
- *      0 (legacy RGB565), 16 (RGB565) or 24 (RGB888).
+ *      (0 bird, 1 cat, 2 dog, 3 horse, 0xFF unknown), DD = format:
+ *      0 (legacy RGB565), 16 (RGB565), 24 (RGB888) or 0x4A 'J' (JPEG).
  *   2. This app sets STATUS_IMAGE in the user status word when it is ready.
  *      STATUS_RGB888 (0x0008) is always set to advertise RGB888 support;
- *      STATUS_QUAD (0x0010) invites quad writes (SW6 down; wb_esp_spi v2.0).
+ *      STATUS_QUAD (0x0010) invites quad writes (SW6 down; wb_esp_spi v2.0);
+ *      STATUS_JPEG (0x0020) advertises the hardware JPEG decoder (set when
+ *      the bitstream has it, DSCTRL.JPEG_AVAIL).
  *   3. The ESP32 WRITEs 204,800 RGB565 bytes (high byte first) or 307,200
  *      RGB888 bytes (R, G, B, no alpha), row-major.
  *   4. This app clears STATUS_IMAGE and replies
@@ -31,6 +34,13 @@
  *      RGB565 frames with LL=0xFF use video mode. Selector DD=0x80 adds a
  *      little-endian CRC-32 trailer and acknowledges before the LCD completes.
  *      USER bit 7 advertises this selector; USER[15:8] counts LCD completions.
+ *
+ * JPEG images (DD = 0x4A): the stream is "JPEG" + the file length (u32, little
+ * endian) + the baseline 4:2:0 320x320 .jpg file + 0..3 zero bytes to a
+ * multiple of 4. The hardware decoder feeds both the CNN downscaler and
+ * the pixel FIFO in one pass. The receipt covers the entire stream. A JPEG
+ * with LL=0xFF follows the same display queue as pipelined RGB565 video.
+ * JPEG uses the hardware CRC and downscaler with buffered display.
  *
  * Demo modes (slide switches, read at the start of each image; LEDs 0-5 show
  * them).  All switches down is the fastest version; each switch up turns one
@@ -111,9 +121,6 @@
 #include "queue.h"
 #include "MBWB_CNN.h"
 #include "MBWB_ESPSPI.h"
-#ifdef ENABLE_JPEG_UPLOAD
-#include "jpeg_frame.h"
-#endif
 #include "MBWB_HW.h"
 #include "MBWB_LCD.h"
 #include "MBWB_SSEG.h"
@@ -191,21 +198,12 @@
 #define VIDEO_CRC_RESIDUE   0x2144DF1CU     /* CRC-32 of data + its little-endian CRC */
 #define MBOX_CMD(w)         ((w) >> 24)
 #define MBOX_IMAGE          0x02U
-#define MBOX_JPEG           0x03U
-#ifdef ENABLE_JPEG_UPLOAD
-#define STATUS_JPEG         0x0020U
+#define STATUS_JPEG         0x0020U         /* capability: hardware JPEG decoder (v2.2) */
+#define MBOX_FMT_JPEG       0x4AU           /* mailbox DD for a JPEG stream ('J') */
+#define JPEG_MAGIC          0x4745504AU     /* "JPEG" as read by ESP_RXDATA32 */
+#define JPEG_MAX_BYTES      (IMG_W * IMG_H * 3U)
 #define STATUS_JPEG_VIDEO   0x0002U
-static union {
-    u32 words[JPEG_FRAME_MAX_BYTES / sizeof(u32)];
-    u8 bytes[JPEG_FRAME_MAX_BYTES];
-} jpeg_payload;
-#else
-#define STATUS_JPEG         0U
-#endif
-#ifndef STATUS_JPEG_VIDEO
-#define STATUS_JPEG_VIDEO   0U
-#endif
-#define STATUS_IDLE         (STATUS_READY | STATUS_RGB888 | STATUS_JPEG | STATUS_JPEG_VIDEO | STATUS_VIDEO | STATUS_PIPELINE)
+#define STATUS_IDLE         (STATUS_READY | caps | STATUS_VIDEO | STATUS_PIPELINE)
 
 /*
  * Stopwatch: AXI timer 0, counter 1, counting up and wrapping (42.9 s at
@@ -227,7 +225,10 @@ static const char *const class_names[4] = { "bird", "cat", "dog", "horse" };
 
 /* ---------------- state ---------------- */
 
-static bool lcd_ok, cnn_ok;
+static bool lcd_ok, cnn_ok, jpeg_ok;
+/* Capability bits in every user status word: RGB888, plus JPEG if the
+ * bitstream has the decoder (the ESP32 checks them before each image). */
+static u16  caps = STATUS_RGB888;
 static TaskHandle_t image_task_handle;
 static volatile u32 irq_causes;
 
@@ -791,29 +792,51 @@ static void read_mode(u32 index, bool video)
                mode.caches ? "on" : "off");
 }
 
-#ifdef ENABLE_JPEG_UPLOAD
-static u32 jpeg_be32(const u8 *bytes)
+/* Read the stream header ("JPEG" + u32 length) from the RX FIFO; 0 if bad. */
+static u32 jpeg_header(u32 *got)
 {
-    return ((u32)bytes[0] << 24) | ((u32)bytes[1] << 16) | ((u32)bytes[2] << 8) | bytes[3];
+    u32 hdr[2];
+    if (!read_words_exact(hdr, 2U, RD_WORDS, got)) return 0U;
+    if (hdr[0] != JPEG_MAGIC || hdr[1] < 4U || hdr[1] > JPEG_MAX_BYTES) {
+        xil_printf("        bad JPEG header %08x %08x\r\n", (unsigned)hdr[0], (unsigned)hdr[1]);
+        return 0U;
+    }
+    return hdr[1];
 }
 
-/* Receive the length and sender CRC, then read exactly that many JPEG bytes.
- * Whole FIFO words are little-endian on MicroBlaze. Only the tail needs byte reads. */
-static bool receive_jpeg_payload(u32 *got, u32 *crc)
+/*
+ * Wait until the hardware has taken all `len` file bytes and sent every
+ * decoded row on (and, with `need_ds`, the downscaler has written the whole
+ * CNN input).  false on a decoder error or if nothing moves for
+ * IMAGE_TIMEOUT_MS.
+ */
+static bool jpeg_wait(u32 len, bool need_ds)
 {
-    u8 metadata[8];
-    u32 header_bytes = 0;
-    if (!read_exact(metadata, sizeof(metadata), &header_bytes)) return false;
-    const u32 count = jpeg_be32(metadata);
-    if (count < 4U || count > JPEG_FRAME_MAX_BYTES) return false;
-    const u32 words = count / 4U;
-    if (!read_words_exact(jpeg_payload.words, words, RD_WORDS, got) ||
-        !read_exact(jpeg_payload.bytes + *got, count - *got, got)) return false;
-    const u32 aligned_crc = crc_update_words(0xFFFFFFFFU, jpeg_payload.words, words);
-    *crc = ~crc_update_bytes(aligned_crc, jpeg_payload.bytes + 4U * words, count % 4U);
-    return *crc == jpeg_be32(metadata + 4);
+    TickType_t last = xTaskGetTickCount();
+    u32 last_cnt = 0U, last_ds = 0U;
+
+    for (;;) {
+        const u32 ctrl = MBWB_ESPSPI_getDownscaleControl();
+        const u32 cnt  = MBWB_ESPSPI_jpegCount();
+        const u32 ds   = need_ds ? MBWB_ESPSPI_getDownscaleCount() : 0U;
+        if ((ctrl & MBWB_ESPSPI_DSCTRL_JERROR_MASK) != 0U) {
+            xil_printf("        JPEG decoder error (bad or unsupported JPEG)\r\n");
+            return false;
+        }
+        if (cnt == len && (ctrl & MBWB_ESPSPI_DSCTRL_JDONE_MASK) != 0U &&
+            (!need_ds || ds == CNN_INPUT_BYTES / 4U))
+            return true;
+        if (cnt != last_cnt || ds != last_ds) {
+            last_cnt = cnt; last_ds = ds;
+            last = xTaskGetTickCount();
+        } else if ((xTaskGetTickCount() - last) > pdMS_TO_TICKS(IMAGE_TIMEOUT_MS)) {
+            xil_printf("        JPEG stalled: %lu of %lu bytes, DSCTRL 0x%03x, %lu CNN words\r\n",
+                       (unsigned long)cnt, (unsigned long)len, (unsigned)ctrl, (unsigned long)ds);
+            return false;
+        }
+        taskYIELD();
+    }
 }
-#endif
 
 /* Only the receive task submits display work. Taking both slots is a barrier
  * before it draws a photo or acknowledges a legacy video frame. */
@@ -833,7 +856,7 @@ static void receive_image(u32 index, u32 label, u32 depth, bool jpeg, bool pipel
     const u32 row_length = IMG_W * (depth == 24U ? 3U : 2U);
     u32 crc = 0xFFFFFFFFU;
     u32 got = 0;
-    u32 row = 0;
+    u32 row;
     bool ok = true;
     Str s;
 
@@ -879,7 +902,7 @@ static void receive_image(u32 index, u32 label, u32 depth, bool jpeg, bool pipel
      * byte; the downscaler writes the CNN input itself (after the ABORT). */
     const bool hw_down = !jpeg && mode.hw_down && cnn_ok;
     MBWB_ESPSPI_crcRestart();
-    MBWB_ESPSPI_downscaleStart(hw_down, depth == 24U);
+    if (!jpeg) MBWB_ESPSPI_downscaleStart(hw_down, depth == 24U);
 
     /* Stopwatch starts as the FPGA tells the ESP32 to send the image. */
     stopwatch_init();
@@ -887,102 +910,116 @@ static void receive_image(u32 index, u32 label, u32 depth, bool jpeg, bool pipel
     u32 t_start = stopwatch_now();
     set_link_status(STATUS_IDLE | STATUS_IMAGE | (mode.quad ? STATUS_QUAD : 0U));
 
-#ifdef ENABLE_JPEG_UPLOAD
     if (jpeg) {
-        ok = receive_jpeg_payload(&got, &crc);
-    } else
-#endif
-    for (row = 0; row < IMG_H; row++) {
-        /* SW2: whole 32-bit words from the FIFO, or bytes.  With the
-         * hardware CRC (and, for RGB888, the hardware downscale) the raw
-         * bytes are not needed, so the words come as ready-made RGB565 pixel
-         * pairs straight into the row: RGB565 swapped, RGB888 converted, by
-         * the link hardware (no pass over the pixels). */
-        const bool words  = mode.fifo_words && depth != 24U;
-        const bool pix888 = mode.fifo_words && depth == 24U && mode.hw_crc && hw_down;
-        const bool pixels = (words && mode.hw_crc) || pix888;
-        u16 *const row565 = img_row(row);
-        if (pixels ? !read_words_exact((u32 *)row565, IMG_W / 2U,
-                                       pix888 ? RD_PIX888 : RD_PIX565, &got)
-            : words ? !read_words_exact(row_words, row_length / 4U, RD_WORDS, &got)
-                    : !read_exact(row_bytes, row_length, &got)) {
-            ok = false;
-            break;
+        const u32 len = jpeg_header(&got);
+        ok = len != 0U;
+        if (ok) MBWB_ESPSPI_jpegStart(len, cnn_ok, true);
+        for (row = 0; row < IMG_H && ok; row++) {
+            u32 decoded = 0U;
+            ok = read_words_exact((u32 *)img_row(row), IMG_W / 2U, RD_PIX565, &decoded);
+            if (video) taskYIELD();
         }
-        u32 ta = stopwatch_now();
-        /* CRC over the raw wire bytes (row_words and row_bytes are the same row) */
-        if (!mode.hw_crc)
-            crc = mode.crc4 ? crc_update_words(crc, row_words, row_length / 4U)
-                            : crc_update_bytes(crc, row_bytes, row_length);
-        u32 tb = stopwatch_now();
-        const bool draw = lcd_ok && !mode.buffered;
-        u32 tc, td;
-        if (pixels) {
-            /* already in place; streaming: write the pairs to the LCD */
-            if (draw) {
-                const u32 *w = (const u32 *)row565;
-                for (u32 i = 0; i < IMG_W / 2U; i++) {
-                    MBWB_L_writeReg(MBWB_LCD_BASEADDR, MBWB_LCD_DATA16_REG, w[i] & 0xFFFFU);
-                    MBWB_L_writeReg(MBWB_LCD_BASEADDR, MBWB_LCD_DATA16_REG, w[i] >> 16);
-                }
+        if (ok) ok = jpeg_wait(len, cnn_ok);
+        if (ok) ok = MBWB_ESPSPI_jpegSize() == ((IMG_H << 16) | IMG_W);
+        got += MBWB_ESPSPI_jpegCount();
+        MBWB_ESPSPI_jpegStop();
+        u8 pad[4];
+        const u32 padding = (4U - (len & 3U)) & 3U;
+        if (ok && padding != 0U) ok = read_exact(pad, padding, &got);
+        crc = MBWB_ESPSPI_getCrc();
+    } else {
+        for (row = 0; row < IMG_H; row++) {
+            /* SW2: whole 32-bit words from the FIFO, or bytes.  With the
+             * hardware CRC (and, for RGB888, the hardware downscale) the raw
+             * bytes are not needed, so the words come as ready-made RGB565 pixel
+             * pairs straight into the row: RGB565 swapped, RGB888 converted, by
+             * the link hardware (no pass over the pixels). */
+            const bool words  = mode.fifo_words && depth != 24U;
+            const bool pix888 = mode.fifo_words && depth == 24U && mode.hw_crc && hw_down;
+            const bool pixels = (words && mode.hw_crc) || pix888;
+            u16 *const row565 = img_row(row);
+            if (pixels ? !read_words_exact((u32 *)row565, IMG_W / 2U,
+                                           pix888 ? RD_PIX888 : RD_PIX565, &got)
+                : words ? !read_words_exact(row_words, row_length / 4U, RD_WORDS, &got)
+                        : !read_exact(row_bytes, row_length, &got)) {
+                ok = false;
+                break;
             }
-            tc = td = stopwatch_now();
-            if (draw) rx_t.lcd += tc - tb;
-        } else if (words) {
-            /* One pass: build each pixel from the word (wire order is high
-             * byte first) and, when streaming, write it straight to the LCD. */
-            u16 *px = row565;
-            if (draw) {
-                for (u32 i = 0; i < row_length / 4U; i++) {
-                    u32 w  = row_words[i];
-                    u32 p0 = ((w & 0xFFU) << 8) | ((w >> 8) & 0xFFU);
-                    u32 p1 = ((w >> 8) & 0xFF00U) | (w >> 24);
-                    MBWB_L_writeReg(MBWB_LCD_BASEADDR, MBWB_LCD_DATA16_REG, p0);
-                    MBWB_L_writeReg(MBWB_LCD_BASEADDR, MBWB_LCD_DATA16_REG, p1);
-                    *px++ = (u16)p0;
-                    *px++ = (u16)p1;
+            u32 ta = stopwatch_now();
+            /* CRC over the raw wire bytes (row_words and row_bytes are the same row) */
+            if (!mode.hw_crc)
+                crc = mode.crc4 ? crc_update_words(crc, row_words, row_length / 4U)
+                                : crc_update_bytes(crc, row_bytes, row_length);
+            u32 tb = stopwatch_now();
+            const bool draw = lcd_ok && !mode.buffered;
+            u32 tc, td;
+            if (pixels) {
+                /* already in place; streaming: write the pairs to the LCD */
+                if (draw) {
+                    const u32 *w = (const u32 *)row565;
+                    for (u32 i = 0; i < IMG_W / 2U; i++) {
+                        MBWB_L_writeReg(MBWB_LCD_BASEADDR, MBWB_LCD_DATA16_REG, w[i] & 0xFFFFU);
+                        MBWB_L_writeReg(MBWB_LCD_BASEADDR, MBWB_LCD_DATA16_REG, w[i] >> 16);
+                    }
                 }
+                tc = td = stopwatch_now();
+                if (draw) rx_t.lcd += tc - tb;
+            } else if (words) {
+                /* One pass: build each pixel from the word (wire order is high
+                 * byte first) and, when streaming, write it straight to the LCD. */
+                u16 *px = row565;
+                if (draw) {
+                    for (u32 i = 0; i < row_length / 4U; i++) {
+                        u32 w  = row_words[i];
+                        u32 p0 = ((w & 0xFFU) << 8) | ((w >> 8) & 0xFFU);
+                        u32 p1 = ((w >> 8) & 0xFF00U) | (w >> 24);
+                        MBWB_L_writeReg(MBWB_LCD_BASEADDR, MBWB_LCD_DATA16_REG, p0);
+                        MBWB_L_writeReg(MBWB_LCD_BASEADDR, MBWB_LCD_DATA16_REG, p1);
+                        *px++ = (u16)p0;
+                        *px++ = (u16)p1;
+                    }
+                } else {
+                    for (u32 i = 0; i < row_length / 4U; i++) {
+                        u32 w = row_words[i];
+                        *px++ = (u16)(((w & 0xFFU) << 8) | ((w >> 8) & 0xFFU));
+                        *px++ = (u16)(((w >> 8) & 0xFF00U) | (w >> 24));
+                    }
+                }
+                tc = td = stopwatch_now();
+                if (draw) rx_t.lcd  += tc - tb;
+                else      rx_t.swap += tc - tb;
             } else {
-                for (u32 i = 0; i < row_length / 4U; i++) {
-                    u32 w = row_words[i];
-                    *px++ = (u16)(((w & 0xFFU) << 8) | ((w >> 8) & 0xFFU));
-                    *px++ = (u16)(((w >> 8) & 0xFF00U) | (w >> 24));
+                if (depth == 24U) {
+                    /* LCD copy only: RGB888 -> RGB565.  CRC and CNN use the raw bytes. */
+                    for (u32 x = 0; x < IMG_W; x++) {
+                        const u8 *rgb = &row_bytes[3U * x];
+                        row565[x] = (u16)(((u32)(rgb[0] >> 3) << 11) |
+                                          ((u32)(rgb[1] >> 2) << 5) | (rgb[2] >> 3));
+                    }
+                } else {
+                    for (u32 x = 0; x < IMG_W; x++) {
+                        row565[x] = (u16)((row_bytes[2U * x] << 8) | row_bytes[2U * x + 1U]);
+                    }
                 }
+                tc = stopwatch_now();
+                if (draw) MBWB_LCD_writePixels(row565, IMG_W);
+                td = stopwatch_now();
+                rx_t.swap += tc - tb;
+                rx_t.lcd  += td - tc;
             }
-            tc = td = stopwatch_now();
-            if (draw) rx_t.lcd  += tc - tb;
-            else      rx_t.swap += tc - tb;
-        } else {
-            if (depth == 24U) {
-                /* LCD copy only: RGB888 -> RGB565.  CRC and CNN use the raw bytes. */
-                for (u32 x = 0; x < IMG_W; x++) {
-                    const u8 *rgb = &row_bytes[3U * x];
-                    row565[x] = (u16)(((u32)(rgb[0] >> 3) << 11) |
-                                      ((u32)(rgb[1] >> 2) << 5) | (rgb[2] >> 3));
-                }
-            } else {
-                for (u32 x = 0; x < IMG_W; x++) {
-                    row565[x] = (u16)((row_bytes[2U * x] << 8) | row_bytes[2U * x + 1U]);
-                }
-            }
-            tc = stopwatch_now();
-            if (draw) MBWB_LCD_writePixels(row565, IMG_W);
-            td = stopwatch_now();
-            rx_t.swap += tc - tb;
-            rx_t.lcd  += td - tc;
+            /* SW8 up: software downscale.  Source row phases 2 and 4 complete a CNN
+             * row: send it to the CNN now, while the rest is still arriving. */
+            if (!hw_down) downscale_row(row, depth, row565, mode.down_fast);
+            u32 te = stopwatch_now();
+            u32 phase = row % AREA_GROUP;
+            if (!hw_down && cnn_ok && (phase == 2U || phase == 4U))
+                cnn_load_row(2U * (row / AREA_GROUP) + (phase == 4U));
+            u32 tf = stopwatch_now();
+            rx_t.crc  += tb - ta;
+            rx_t.down += te - td;
+            rx_t.load += tf - te;
+            if (video && (row % 4U) == 3U) taskYIELD();
         }
-        /* SW8 up: software downscale.  Source row phases 2 and 4 complete a CNN
-         * row: send it to the CNN now, while the rest is still arriving. */
-        if (!hw_down) downscale_row(row, depth, row565, mode.down_fast);
-        u32 te = stopwatch_now();
-        u32 phase = row % AREA_GROUP;
-        if (!hw_down && cnn_ok && (phase == 2U || phase == 4U))
-            cnn_load_row(2U * (row / AREA_GROUP) + (phase == 4U));
-        u32 tf = stopwatch_now();
-        rx_t.crc  += tb - ta;
-        rx_t.down += te - td;
-        rx_t.load += tf - te;
-        if (video && (row % 4U) == 3U) taskYIELD();
     }
 
     if (pipeline && !jpeg && ok) {
@@ -1023,37 +1060,16 @@ static void receive_image(u32 index, u32 label, u32 depth, bool jpeg, bool pipel
         MBWB_ESPSPI_clearErrors(errors);
     }
 
-#ifdef ENABLE_JPEG_UPLOAD
-    if (jpeg && ok) {
-        ok = jpeg_frame_decode(jpeg_payload.bytes, got, frame);
-        if (ok) {
-            u32 decode_done = stopwatch_now();
-            for (row = 0; row < IMG_H; row++)
-                downscale_row(row, 16U, &frame[row * IMG_W], mode.down_fast);
-            if (cnn_ok) {
-                u32 load_start = stopwatch_now();
-                for (u32 y = 0; y < CNN_W; y++) cnn_load_row(y);
-                rx_t.load += stopwatch_now() - load_start;
-            }
-            s_reset(&s); s_ms10(&s, to_ms10(t_rx, decode_done));
-            xil_printf("[img %lu] JPEG decode %s ms\r\n", (unsigned long)index, s.buf);
-            s_reset(&s); s_ms10(&s, to_ms10(t_start, stopwatch_now()));
-            xil_printf("[img %lu] SPI receive through CNN input ready %s ms\r\n", (unsigned long)index, s.buf);
-        }
-    }
-#endif
-
+    /* "IMAGE <i> <bytes> bytes crc32=<hex>" for the ESP32 */
     s_reset(&s);
-    if (jpeg && !ok) {
-        s_str(&s, "JPEG ERROR "); s_uint(&s, index);
-    } else {
-        /* IMAGE <index> <bytes> bytes crc32=<hex> */
-        s_str(&s, "IMAGE "); s_uint(&s, index);
-        s_str(&s, " ");     s_uint(&s, got);
-        s_str(&s, " bytes crc32="); s_hex8(&s, crc);
-    }
+    s_str(&s, "IMAGE "); s_uint(&s, index);
+    s_str(&s, " ");      s_uint(&s, got);
+    s_str(&s, " bytes crc32="); s_hex8(&s, crc);
     s_str(&s, "\r\n");
-    if (!video) reply(s.buf);
+    if (jpeg && !ok) {
+        s_reset(&s); s_str(&s, "JPEG ERROR "); s_uint(&s, index); s_str(&s, "\r\n");
+        reply(s.buf);
+    } else if (!video) reply(s.buf);
 
     /* ---- START the CNN at once: its input was loaded row by row above ---- */
     bool classify = ok && cnn_ok;
@@ -1067,8 +1083,7 @@ static void receive_image(u32 index, u32 label, u32 depth, bool jpeg, bool pipel
         MBWB_CNN_Write(CNN_COMMAND, 1U);                    /* START */
     }
     const u32 post_receive = t_cnn - t_rx;
-    const u32 post_load = jpeg ? rx_t.load : 0U;
-    const u32 processing = (post_receive > post_load ? post_receive - post_load : 0U) + rx_t.crc + rx_t.swap + rx_t.down;
+    const u32 processing = post_receive + rx_t.crc + rx_t.swap + rx_t.down;
 
     if (video) {
         bool done = false;
@@ -1127,9 +1142,8 @@ static void receive_image(u32 index, u32 label, u32 depth, bool jpeg, bool pipel
         return;
     }
 
-    /* ---- CNN result: the stopwatch stopped in the ISR (t_irq) ---- */
-    bool done = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(CNN_TIMEOUT_MS)) != 0U;
-    u32 t_wake = stopwatch_now();
+    const bool done = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(CNN_TIMEOUT_MS)) != 0U;
+    const u32 t_wake = stopwatch_now();
     MBWB_CNN_Write(CNN_IRQ_ENABLE, 0U);
 
     if (!done || (irq_causes & 2U) != 0U) {
@@ -1253,6 +1267,10 @@ static void image_task(void *unused)
     MBWB_ESPSPI_clearErrors(MBWB_ESPSPI_ERR_ALL);
     MBWB_ESPSPI_setAttentionAuto(true);         /* polled mode: no link interrupt */
     stopwatch_init();
+    jpeg_ok = MBWB_ESPSPI_jpegAvailable();
+    MBWB_ESPSPI_jpegStop();
+    if (jpeg_ok) caps |= STATUS_JPEG | STATUS_JPEG_VIDEO;
+    xil_printf("JPEG        %s\r\n", jpeg_ok ? "hardware decoder present" : "no decoder in this bitstream");
     set_link_status(STATUS_IDLE);
     (void)MBWB_SSEG_initialize(MBWB_SSEG_BASEADDR);
     sseg_ready();
@@ -1266,23 +1284,18 @@ static void image_task(void *unused)
                  * it 0 (RGB565); unsupported values start no receive. */
                 u32 depth = mailbox & 0xFFU;
                 u32 label = (mailbox >> 8) & 0xFFU;
-                bool pipeline = depth == VIDEO_DEPTH && label == VIDEO_LABEL;
+                const bool jpeg = depth == MBOX_FMT_JPEG && jpeg_ok;
+                const bool pipeline = (depth == VIDEO_DEPTH || jpeg) && label == VIDEO_LABEL;
+                if (jpeg) depth = 16U;
                 if (depth == 0U || pipeline) depth = 16U;
                 if (depth != 16U && depth != 24U) {
                     xil_printf("[mailbox] 0x%08x unsupported depth\r\n", (unsigned)mailbox);
                     reply("IMAGE error unsupported depth\r\n");
                     continue;
                 }
-                receive_image((mailbox >> 16) & 0xFFU, label, depth, false, pipeline);
+                receive_image((mailbox >> 16) & 0xFFU, label, depth, jpeg, pipeline);
                 continue;
             }
-#ifdef ENABLE_JPEG_UPLOAD
-            if (MBOX_CMD(mailbox) == MBOX_JPEG && (mailbox & 0xFFU) == 0U) {
-                const u32 label = (mailbox >> 8) & 0xFFU;
-                receive_image((mailbox >> 16) & 0xFFU, label, 16U, true, label == VIDEO_LABEL);
-                continue;
-            }
-#endif
             xil_printf("[mailbox] 0x%08x ignored\r\n", (unsigned)mailbox);
         }
 

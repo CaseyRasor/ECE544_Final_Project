@@ -118,8 +118,8 @@ os_config:
       default: axi_uartlite_0
       options:
       - None
-      - mdm_1
       - axi_uartlite_0
+      - mdm_1
       description: stdin peripheral
     freertos_stdout:
       name: freertos_stdout
@@ -129,8 +129,8 @@ os_config:
       default: axi_uartlite_0
       options:
       - None
-      - mdm_1
       - axi_uartlite_0
+      - mdm_1
       description: stdout peripheral
     freertos_stream_buffer:
       name: freertos_stream_buffer
@@ -497,10 +497,6 @@ include_folder: include
 lib_folder: lib
 libsrc_folder: libsrc
 drv_info:
-  axi_gpio_0:
-    driver: gpio
-    ip_name: axi_gpio
-    path: C:\AMDDesignTools\2026.1\Vitis\data\embeddedsw\XilinxProcessorIPLib\drivers\gpio_v4_13
   axi_quad_spi_0:
     driver: spi
     ip_name: axi_quad_spi
