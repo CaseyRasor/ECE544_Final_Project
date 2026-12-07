@@ -83,6 +83,10 @@ extern "C" {
 #define MBWB_LCD_DEFAULT_CLKDIV       3U
 #endif
 
+/** The fastest SCLK: 50 MHz (wb_lcd v1.4 / lcd_spi_engine v2.2; the 66.7,
+ *  80 and 100 MHz modes of v1.3 / v2.1 are gone: the panel went white). */
+#define MBWB_LCD_CLKDIV_50MHZ         0U
+
 /* -------------------------------------------------------------------------- */
 /*  Panel geometry                                                            */
 /* -------------------------------------------------------------------------- */
@@ -204,7 +208,8 @@ extern "C" {
 int MBWB_LCD_initialize(UINTPTR BaseAddress);
 
 /**
- * @brief Set the SPI clock divider. SCLK = 100 MHz / (2 * (ClockDivider + 1)).
+ * @brief Set the SPI clock divider. SCLK = 100 MHz / (2 * (ClockDivider + 1)),
+ *        0 = 50 MHz (the fastest).
  *
  * Waits for any transfer in progress to complete before changing the clock.
  */

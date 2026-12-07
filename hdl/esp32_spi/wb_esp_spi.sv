@@ -2,8 +2,8 @@
  * @file	wb_esp_spi.sv
  * @brief	Wishbone SPI-slave peripheral for an ESP32 Wi-Fi co-processor link
  *
- * @date	03-Dec-2026
- * @version	2.3
+ * @date	06-Dec-2026
+ * @version	2.4
  *
  * @detail
  * The ESP32 is the SPI master (mode 0, MSB first) and the FPGA is the slave.
@@ -39,6 +39,16 @@
  * payload goes straight to the RX FIFO, and the FPGA releases MISO for the
  * whole transaction.  The ESP32 sizes each quad write from the RX_FREE of a
  * status poll (minus what it has sent since).  WRITE (bit 0) must be set.
+ * Quad read (v2.4): CMD = 0x82 | D << 3 (QUAD | READ, D = dummy clocks,
+ * 2..15; 0 and 1 count as 2), sent on MOSI alone, then D dummy clocks, then
+ * the FPGA drives all four lines (IO0 = MOSI pin, IO1 = MISO, IO2, IO3), two
+ * clocks per byte, high nibble first: the ESP32's half-duplex QIO read with
+ * D dummy cycles.  The data is header bytes 1-7 (FLAGS ... USER[7:0]: the
+ * sync byte would have gone out during the command) and then READ payload,
+ * as in a single-line READ: at most this header's TX_AVAIL bytes come from
+ * the TX FIFO, filler after that.  Each byte is removed from the TX FIFO when
+ * it is loaded, not on its first clock: never end a quad read early.
+ * See esp_spi_slave.sv for the edge-by-edge timing.
  *   FLAGS  [0] TX_PENDING  TX_AVAIL != 0
  *          [1] RX_EMPTY    the MicroBlaze has read everything sent so far
  *          [2] OVERRUN     payload was dropped (RX FIFO full) - sticky until
@@ -200,6 +210,10 @@ module wb_esp_spi #(
     input  logic        ESP_IO1,	// the MISO pin read back (quad data)
     input  logic        ESP_IO2,	// quad data
     input  logic        ESP_IO3,	// quad data
+    output logic        ESP_IO0_OUT,	// quad read: FPGA drives IO0 (the MOSI pin),
+    output logic        ESP_IO2_OUT,	//   IO2 and IO3 while ESP_QOE is high
+    output logic        ESP_IO3_OUT,
+    output logic        ESP_QOE,
     output logic        ESP_ATTN,	// FPGA -> ESP32 attention request (active high)
 
     // CNN input words from the downscaler (to wb_cnn)
@@ -298,6 +312,7 @@ module wb_esp_spi #(
     logic        spi_cs_active;
     logic        spi_start, spi_end, spi_frag;
     logic        spi_tx_load, spi_tx_commit;
+    logic        spi_qread;			// quad read transaction
     logic        spi_rx_valid;
     logic [7:0]  spi_rx_byte;
     logic [7:0]  tx_next;			// byte the engine loads next
@@ -648,6 +663,10 @@ module wb_esp_spi #(
         .i_io3       (ESP_IO3),
         .o_miso      (ESP_MISO),
         .o_miso_oe   (ESP_MISO_OE),
+        .o_io0       (ESP_IO0_OUT),
+        .o_io2       (ESP_IO2_OUT),
+        .o_io3       (ESP_IO3_OUT),
+        .o_qoe       (ESP_QOE),
         .i_tx_byte   (tx_next),
         .o_cs_active (spi_cs_active),
         .o_start     (spi_start),
@@ -657,7 +676,8 @@ module wb_esp_spi #(
         .o_tx_commit (spi_tx_commit),
         .o_rx_valid  (spi_rx_valid),
         .o_rx_byte   (spi_rx_byte),
-        .o_quad      ()
+        .o_quad      (),
+        .o_qread     (spi_qread)
     );
 
     //--------------------------------------------------------------------------
@@ -812,9 +832,11 @@ module wb_esp_spi #(
     //--------------------------------------------------------------------------
     // TX output stage: keeps the next byte for the ESP32 in tx_hold so it can
     // be shown on MISO without a FIFO read in the critical path.  The byte is
-    // removed when the ESP32 clocks its first bit (commit).
+    // removed when the ESP32 clocks its first bit (commit); in a quad read,
+    // when it is loaded (two clocks per byte leave no time to wait).
     //--------------------------------------------------------------------------
-    assign tx_pop = spi_tx_commit && loaded_from_hold && tx_hold_valid;
+    assign tx_pop = spi_qread ? (spi_tx_load && (tx_idx == 4'(HDR_LEN)) && tx_from_hold)
+                              : (spi_tx_commit && loaded_from_hold && tx_hold_valid);
     assign tx_rd  = !tx_empty && !tx_fetch && (!tx_hold_valid || tx_pop);
 
     always_ff @(posedge i_clk) begin

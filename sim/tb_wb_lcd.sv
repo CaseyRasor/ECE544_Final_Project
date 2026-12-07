@@ -118,6 +118,56 @@ module tb_wb_lcd;
     // DC must not change while SCLK is high
     always @(dc) if (sclk && !cs_n) $error("DC changed while SCLK high");
 
+    // Pin timing (all modes; at 100 MHz the margins are half a clock):
+    //   MOSI setup and hold around each rising SCLK >= 4 ns,
+    //   DC and CS# set up >= 10 ns before a rising SCLK (25 ns at 100 MHz),
+    //   CS# rises >= 10 ns after the last falling SCLK.
+    realtime t_mosi = 0, t_dc = 0, t_cs_fall = 0, t_rise = -1000, t_fall = 0;
+    realtime t_first_rise = 0, t_last_rise = 0;
+    int      n_rise = 0;
+    bit      chk = 0;			// timing checks on (off in reset and around a flush)
+    always @(mosi) begin
+        if (chk && !cs_n && ($realtime - t_rise) < 4.0) begin
+            $error("MOSI hold %0.1f ns after SCLK rose", $realtime - t_rise); errors++;
+        end
+        t_mosi = $realtime;
+    end
+    always @(dc) t_dc = $realtime;
+    always @(negedge cs_n) t_cs_fall = $realtime;
+    always @(posedge cs_n) if (chk && ($realtime - t_fall) < 10.0) begin
+        $error("CS# rose %0.1f ns after the last SCLK fall", $realtime - t_fall); errors++;
+    end
+    always @(negedge sclk) t_fall = $realtime;
+    always @(posedge sclk) begin
+        if (chk && !cs_n) begin
+            if (($realtime - t_mosi) < 4.0) begin
+                $error("MOSI setup %0.1f ns", $realtime - t_mosi); errors++; end
+            if (($realtime - t_dc) < 9.9) begin
+                $error("DC setup %0.1f ns", $realtime - t_dc); errors++; end
+            if (($realtime - t_cs_fall) < 9.9) begin
+                $error("CS# setup %0.1f ns", $realtime - t_cs_fall); errors++; end
+        end
+        if (n_rise == 0) t_first_rise = $realtime;
+        t_last_rise = $realtime;
+        n_rise++;
+        t_rise = $realtime;
+    end
+
+    // n words of `bits` bits went out with no gap: first to last rising edge
+    task automatic expect_gapless(input string what, input int bits, input real period_ns);
+        real span = t_last_rise - t_first_rise;
+        real ideal = (bits - 1) * period_ns;
+        if (n_rise != bits) begin
+            $error("%s: %0d SCLK edges, expected %0d", what, n_rise, bits); errors++;
+        end
+        else if (span > ideal + 0.01) begin
+            $error("%s: %0.1f ns from first to last SCLK, gapless would be %0.1f ns", what, span, ideal);
+            errors++;
+        end
+        $display("[%0t] %s: %0d bits in %0.3f us (gapless %0.3f us)", $time, what, n_rise,
+                 span / 1000.0, ideal / 1000.0);
+    endtask
+
     task automatic expect_bytes(input logic [8:0] exp [$]);
         if (got.size() != exp.size()) begin
             $error("byte count: got %0d expected %0d", got.size(), exp.size()); errors++;
@@ -139,9 +189,63 @@ module tb_wb_lcd;
     logic [8:0] exp [$];
     time t0;
 
+    // one SCLK rate: period, a mixed stream with DC changes, gapless CPU
+    // pixels (odd count) and a gapless 20-line hardware fill
+    task automatic speed_test(input logic [8:0] dv, input real per, input string nm);
+        realtime tr;
+        int m = dv[0];
+        wr(R_CLKDIV, dv);
+        wr(R_DATA8, 8'hA5);
+        @(posedge sclk); tr = $realtime; @(posedge sclk);
+        if (($realtime - tr) < per - 0.01 || ($realtime - tr) > per + 0.01) begin
+            $error("%s SCLK period %0.3f ns", nm, $realtime - tr); errors++; end
+        wait_idle();
+        exp = '{9'h1A5};
+        expect_bytes(exp);
+
+        wr(R_CMD,    32'h2C);
+        wr(R_DATA8,  32'h11);
+        wr(R_DATA16, 32'hABCD);
+        wr(R_FILLCNT, 3);
+        wr(R_FILL,   32'h1234);
+        wr(R_FILLCNT, 0);
+        wr(R_FILL,   32'h5555);
+        wr(R_CMD,    32'h29);
+        wr(R_DATA8,  32'hC3);			// DC change after an odd number of bits
+        wait_idle();
+        exp = '{9'h02C, 9'h111, 9'h1AB, 9'h1CD,
+                9'h112, 9'h134, 9'h112, 9'h134, 9'h112, 9'h134, 9'h029, 9'h1C3};
+        expect_bytes(exp);
+
+        exp.delete();
+        n_rise = 0;
+        for (int i = 0; i < 101; i++) begin		// odd count: ends mid-cycle
+            wr(R_DATA16, 32'(16'h2468 * i + m));
+            exp.push_back({1'b1, 8'((16'h2468 * i + m) >> 8)});
+            exp.push_back({1'b1, 8'(16'h2468 * i + m)});
+        end
+        wait_idle();
+        expect_bytes(exp);
+        expect_gapless({nm, " CPU pixels"}, 101*16, per);
+
+        wr(R_FILLCNT, 320*20);			// 20 lines as one hardware fill
+        n_rise = 0;
+        wr(R_FILL, 16'hF81F);
+        wait_idle();
+        if (got.size() != 2*320*20) begin $error("%s fill bytes %0d", nm, got.size()); errors++; end
+        foreach (got[i]) if (got[i] !== ((i%2) ? 9'h11F : 9'h1F8)) begin
+            $error("%s fill byte %0d = %h", nm, i, got[i]); errors++; break; end
+        got.delete();
+        expect_gapless({nm, " 20-line fill"}, 320*20*16, per);
+        wr(R_FILLCNT, 1);
+        $display("[%0t] %s tests done", $time, nm);
+    endtask
+
+
     initial begin
         repeat (10) @(posedge clk);
         rst = 0;
+        chk = 1;
         repeat (10) @(posedge clk);
 
         check_delayed_route();
@@ -201,13 +305,30 @@ module tb_wb_lcd;
         // ---- large hardware fill (full screen 320x480) at 50 MHz ----
         wr(R_CLKDIV, 0);
         wr(R_FILLCNT, 320*480);
+        n_rise = 0;
         wr(R_FILL, 16'hF800);
         wait_idle();
         if (got.size() != 2*320*480) begin $error("fill bytes %0d", got.size()); errors++; end
         foreach (got[i]) if (got[i] !== ((i%2) ? 9'h100 : 9'h1F8)) begin
             $error("fill byte %0d = %h", i, got[i]); errors++; break; end
         got.delete();
-        $display("[%0t] full-screen fill done", $time);
+        expect_gapless("50 MHz full-screen fill", 320*480*16, 20.0);
+
+        // ---- the divided rates (v2.2: 50 MHz is the fastest) ----
+        speed_test(9'h000, 20.0, "50 MHz");
+        speed_test(9'h001, 40.0, "25 MHz");
+        speed_test(9'h003, 80.0, "12.5 MHz");
+
+        // 0xFF is an ordinary divider now (v2.1: 100 MHz): 100 MHz / 512
+        wr(R_CLKDIV, 8'hFF);
+        rd(R_CLKDIV, q);  if (q !== 32'hFF) begin $error("CLKDIV readback %h", q); errors++; end
+        wr(R_DATA8, 8'hA5);
+        @(posedge sclk); t0 = $time; @(posedge sclk);
+        if ($time - t0 != 5120) begin $error("CLKDIV 0xFF SCLK period %0t", $time - t0); errors++; end
+        wait_idle();
+        exp = '{9'h1A5};
+        expect_bytes(exp);
+        $display("[%0t] speed tests done", $time);
 
         // ---- flush aborts a transfer ----
         wr(R_CLKDIV, 3);
@@ -215,7 +336,10 @@ module tb_wb_lcd;
         wr(R_FILL, 16'h07E0);
         for (int i = 0; i < 20; i++) wr(R_CMD, 8'h00);
         repeat (300) @(posedge clk);
+        chk = 0;				// an abort may cut a bit short
         wr(R_CTRL, 32'b1110);			// flush (keep BL/IRQ_EN)
+        repeat (4) @(posedge clk);
+        chk = 1;
         rd(R_STATUS, q);
         if (q[0] !== 0 || q[2] !== 1 || q[25:16] !== 0) begin $error("STATUS after flush %h", q); errors++; end
         if (cs_n !== 1) begin $error("CS# low after flush"); errors++; end

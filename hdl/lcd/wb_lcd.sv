@@ -2,8 +2,8 @@
  * @file	wb_lcd.sv
  * @brief	Wishbone peripheral for an ST7796S SPI TFT LCD (320 x 480, RGB565)
  *
- * @date	03-Dec-2026
- * @version	1.1
+ * @date	06-Dec-2026
+ * @version	1.4 (one clock again, SCLK 50 MHz at most; lcd_spi_engine v2.2)
  *
  * @detail
  * Replaces the wb_vga text-mode peripheral in the MBC_WB system.  The hardware
@@ -27,7 +27,9 @@
  *                         [2] EMPTY     FIFO empty
  *                         [3] IRQ       IRQ output state (IRQ_EN & !BUSY)
  *                         [25:16] LEVEL number of entries in the FIFO
- *   0x08 LCD_CLKDIV   RW  [7:0]  SCLK = 100MHz / (2*(DIV+1))   (reset value 3 -> 12.5 MHz)
+ *   0x08 LCD_CLKDIV   RW  [7:0]  SCLK = 100 MHz / (2*(DIV+1))  (reset value 3 -> 12.5 MHz)
+ *                                0 = 50 MHz (the fastest), 1 = 25 MHz.  Taken when the
+ *                                next CS# burst starts.
  *   0x0C LCD_FILLCNT  RW  [17:0] repeat count used by LCD_FILL  (reset value 1)
  *   0x10 LCD_CMD      WO  [7:0]  push command byte   (DC = 0)
  *   0x14 LCD_DATA8    WO  [7:0]  push data byte      (DC = 1)
@@ -51,6 +53,11 @@
  *     on the STB cycle.  Like the other MBC_WB peripherals this assumes only
  *     one outstanding transaction (true for MicroBlaze M_AXI_DP).
  *   - Writes ignore i_wb_sel; use 32-bit writes (Xil_Out32) from software.
+ *
+ * v1.4: v1.3's 80 MHz MMCM, BUFGMUX and dual-clock FIFO are gone (SCLK above
+ * 50 MHz turned the panel white on its jumper wires).  Everything runs on
+ * i_clk again with the single-clock lcd_fifo; the gapless lcd_spi_engine
+ * (v2.2, divided modes only) is kept.
  */
  // SPDX-License-Identifier: MIT
 

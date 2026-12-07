@@ -122,6 +122,15 @@ set_property -dict { PACKAGE_PIN J2    IOSTANDARD LVCMOS33 } [get_ports { LCD_DC
 set_property -dict { PACKAGE_PIN J4    IOSTANDARD LVCMOS33 } [get_ports { LCD_MOSI }];  #jc[9]
 set_property -dict { PACKAGE_PIN F6    IOSTANDARD LVCMOS33 } [get_ports { LCD_SCLK }];  #jc[2]
 set_property -dict { PACKAGE_PIN J3    IOSTANDARD LVCMOS33 } [get_ports { LCD_BL }];    #jc[8]
+## lcd_spi_engine v2.2 (2026-12-06): SCLK at most 50 MHz (LCD_CLKDIV 0).
+## All four pins are driven by ODDRs (OLOGIC, in the pad) clocked by the
+## system clock, so they have the same, placement-independent clock-to-pad
+## delay; their relative timing is set by the engine, not by routing, so
+## there is nothing for the timer to check here.  (wb_lcd v1.3's 80 MHz MMCM
+## and its set_clock_groups are gone.)
+set_property -dict { DRIVE 8 SLEW FAST } [get_ports { LCD_SCLK LCD_MOSI LCD_DC LCD_CS_N }];
+set_false_path -to [get_ports { LCD_SCLK LCD_MOSI LCD_DC LCD_CS_N }]
+
 ## Original JA template:
 
 #set_property -dict { PACKAGE_PIN C17   IOSTANDARD LVCMOS33 } [get_ports { JA[1] }]; #IO_L20N_T3_A19_15 Sch=ja[1]
@@ -172,7 +181,10 @@ create_clock -name esp_sclk -period 40.000 [get_ports ESP_SCLK]
 set_property CLOCK_DEDICATED_ROUTE FALSE [get_nets ESP_SCLK_IBUF]
 set_clock_groups -asynchronous -group [get_clocks esp_sclk]
 set_false_path -from [get_ports { ESP_SCLK ESP_CS_N ESP_MOSI ESP_MISO ESP_IO2 ESP_IO3 }]
-set_false_path -to   [get_ports { ESP_MISO ESP_ATTN }]
+## Quad read (wb_esp_spi v2.4): IO0 (MOSI pin), IO2 and IO3 are outputs as
+## well during a quad read's data phase, from flip-flops on falling SCLK
+## edges like MISO.
+set_false_path -to   [get_ports { ESP_MISO ESP_MOSI ESP_IO2 ESP_IO3 ESP_ATTN }]
 
 ## DDR2: the MIG's init_calib_complete (ui_clk, 81.25 MHz) holds the 100 MHz
 ## processor reset block (rst_Clk_100M/aux_reset_in, which has its own 2-FF

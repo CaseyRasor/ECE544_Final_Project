@@ -152,6 +152,35 @@ int  MBWB_CAM_waitCapture(u32 TimeoutMs, u32 *Status);
 u32  MBWB_CAM_pixelLevel(void);
 u32  MBWB_CAM_readPixels(u32 *Dst, u32 MaxWords);
 
+/* ---- hardware JPEG encoder (wb_camera v1.1) ---- */
+
+/**
+ * The encoder turns whole 320x320 camera frames into the scan data of a
+ * baseline JPEG (YCbCr 4:2:2, standard Huffman tables); software adds the
+ * header from MBWB_CAM_jpegSetup() in front and FF D9 (EOI) behind.  Frames
+ * queue up back to back in a 4 KB output FIFO: per frame, read words while
+ * they come (MBWB_CAM_jpegRead) and MBWB_CAM_jpegPopLen() says where it ends.
+ */
+#define MBWB_CAM_JPEG_HEADER_BYTES  605U    /* SOI DQT x2 SOF0 DHT x4 SOS */
+bool MBWB_CAM_jpegAvailable(void);              /* the bitstream has the encoder */
+/** Quality 1-100 (libjpeg scaling of the Annex K tables): loads the
+ *  encoder's tables and writes the matching header (MBWB_CAM_JPEG_HEADER_BYTES)
+ *  to Header.  Call while the encoder is stopped. */
+void MBWB_CAM_jpegSetup(u32 Quality, u8 *Header);
+/** Encode every frame (Continuous) or just the next one; Stop: no new frames
+ *  (one in progress finishes).  Reset drops everything, the FIFO included. */
+void MBWB_CAM_jpegStart(bool Continuous);
+void MBWB_CAM_jpegStop(void);
+void MBWB_CAM_jpegReset(void);
+u32  MBWB_CAM_jpegStatus(void);                 /* MBWB_CAM_JPG_STATUS_* */
+u32  MBWB_CAM_jpegLevel(void);                  /* words waiting */
+/** The next finished frame: MBWB_CAM_JPG_LEN_VALID_MASK set if there is one,
+ *  _BAD_MASK if it must be dropped, _BYTES_MASK its scan bytes (its words:
+ *  (bytes + 3) / 4, the last one padded). */
+u32  MBWB_CAM_jpegPopLen(void);
+/** Copies up to MaxWords waiting words; returns the count. */
+u32  MBWB_CAM_jpegRead(u32 *Dst, u32 MaxWords);
+
 /* ---- built-in test pattern (no camera needed) ---- */
 
 /**
@@ -169,19 +198,22 @@ void MBWB_CAM_testPattern(bool On, u32 PclkDiv, u32 HBlank, u32 VBlank);
 #define MBWB_CAM_OV5640_ID      0x5640U
 
 /** Sensor crop ("zoom") levels: the side of the square sensor window that is
- *  scaled to 320x320.  The full sensor height is level 0. */
-#define MBWB_CAM_ZOOM_LEVELS    5U
+ *  scaled to 320x320 at a ratio the sensor's scaler handles cleanly: 1920
+ *  (every other pixel, 3:1), 1280 (4:1), 640 (2:1), 320 (1:1; every pixel). */
+#define MBWB_CAM_ZOOM_LEVELS    4U
 
 typedef struct {
     u32  zoom;          /* 0 (widest, full sensor height) .. MBWB_CAM_ZOOM_LEVELS-1 */
-    u32  pclk_div;      /* DVP PCLK = 102 MHz / pclk_div (register 0x3824, 1..31) */
-    u32  line_us;       /* output line period in us (LCD needs >= ~110) */
+    u32  pclk_div;      /* DVP PCLK = ~371 MHz / pclk_div (measured; register
+                           0x3824, 1..31); 640 bytes must fit in one sensor row */
+    u32  line_us;       /* output line period in us (LCD needs >= 51.2 at 100 MHz
+                           SCLK, >= ~66 at 50 MHz); 640 bytes must fit at PCLK */
     bool flip;          /* vertical flip */
     bool mirror;        /* horizontal mirror */
     bool test_bars;     /* sensor colour bars instead of the image */
 } MBWB_CAM_Ov5640Config;
 
-/** Defaults: zoom 1, PCLK divider 10 (10.2 MHz), 116 us lines, flip as on
+/** Defaults: zoom 1, PCLK divider 14 (~26.5 MHz measured), 116 us lines, flip as on
  *  Waveshare's boards. */
 void MBWB_CAM_ov5640Defaults(MBWB_CAM_Ov5640Config *Config);
 
@@ -204,11 +236,16 @@ int  MBWB_CAM_ov5640ReadId(u16 *Id);
  */
 int  MBWB_CAM_ov5640Init(const MBWB_CAM_Ov5640Config *Config);
 
+/** Zoom level (the sensor window).  The sensor goes into software standby
+ *  for the change (~10 ms, it comes back streaming if it was), each register
+ *  is read back and the set written again if one did not take (up to 3
+ *  times).  XST_FAILURE: the registers still do not read back right, or the
+ *  sensor did not acknowledge; set it up again then (MBWB_CAM_ov5640Init). */
 int  MBWB_CAM_ov5640SetZoom(u32 Level);
 /** Output line period in us (HTS per zoom level).  116 suits the LCD at
- *  50 MHz, 232 at 25 MHz.  HTS is at most 8191, so long lines are not
- *  possible at the high zoom levels: MBWB_CAM_ov5640MaxZoom() says how far
- *  the zoom can go for a line period. */
+ *  50 MHz, 232 at 25 MHz.  HTS is at most 8191: longer rows slow the sensor
+ *  clock (system divider 2..4); MBWB_CAM_ov5640MaxZoom() says how far the
+ *  zoom can go for a line period (all levels at 116 and 232 us). */
 int  MBWB_CAM_ov5640SetLineTime(u32 LineUs);
 u32  MBWB_CAM_ov5640MaxZoom(u32 LineUs);
 u32  MBWB_CAM_ov5640ZoomSide(u32 Level);    /* sensor pixels per side at Level */
@@ -216,7 +253,10 @@ int  MBWB_CAM_ov5640SetPclkDivider(u32 Div);
 int  MBWB_CAM_ov5640SetFlipMirror(bool Flip, bool Mirror);
 int  MBWB_CAM_ov5640ColorBars(bool On);
 int  MBWB_CAM_ov5640Flash(bool On);         /* the board's two white LEDs */
-int  MBWB_CAM_ov5640Stream(bool On);        /* 0x3008: wake / software standby */
+int  MBWB_CAM_ov5640Stream(bool On);        /* 0x3008: wake / software standby (read back) */
+/** The last register that did not take (after a failure): (reg << 16) |
+ *  (value read << 8) | value wanted; bit 31 set = not acknowledged. */
+u32  MBWB_CAM_ov5640LastBad(void);
 
 /**
  * With the camera streaming: check that frames of 320 lines of 320 pixels

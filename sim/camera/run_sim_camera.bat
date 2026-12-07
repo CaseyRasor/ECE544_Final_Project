@@ -18,8 +18,14 @@ call %VIVADO_BIN%\xvlog.bat -sv ^
   %HDL%\camera\cam_dvp_rx.sv ^
   %HDL%\camera\cam_sccb.sv ^
   %HDL%\camera\cam_testpattern.sv ^
+  %HDL%\camera\jpeg_enc_tables.sv ^
+  %HDL%\camera\jpeg_enc.sv ^
   %HDL%\camera\wb_camera.sv ^
   ov5640_model.sv ^
   tb_wb_camera.sv || exit /b 1
-call %VIVADO_BIN%\xelab.bat -debug typical tb_wb_camera -s tb_wb_camera_sim || exit /b 1
+REM lcd_spi_engine v2.0 drives SCLK with an ODDR: Xilinx unisim library + glbl.
+call %VIVADO_BIN%\xvlog.bat %VIVADO_BIN%\..\data\verilog\src\glbl.v || exit /b 1
+call %VIVADO_BIN%\xelab.bat -debug typical tb_wb_camera glbl -s tb_wb_camera_sim -L unisims_ver || exit /b 1
 call %VIVADO_BIN%\xsim.bat tb_wb_camera_sim -runall
+REM test 14: the encoder's scan against the bit-exact model
+python ..\jpeg_enc\jpeg_enc_model.py check jenc_pix.hex jenc_scan.hex 50

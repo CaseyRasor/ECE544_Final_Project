@@ -2,8 +2,8 @@
  * @file	esp_spi_slave.sv
  * @brief	SPI mode-0 slave byte engine (ESP32 is the bus master)
  *
- * @date	02-Dec-2026
- * @version	2.0
+ * @date	06-Dec-2026
+ * @version	2.1
  *
  * @detail
  * Oversamples the master's SCLK / CS# / MOSI with the system clock, so all
@@ -53,6 +53,22 @@
  * seen, well before the master starts driving IO1 after byte 0, and stays low
  * until CS# rises.  IO1..IO3 use the same synchronizers as MOSI.  Quad needs
  * the same SCLK high/low times as single-line mode (SCLK <= 25 MHz).
+ *
+ * Quad read (v2.1): a command byte with bits 7 and 1 set (QUAD | READ) and
+ * D = bits [6:3] is a quad read, the ESP32's half-duplex QIO read: the
+ * command on MOSI, D dummy clocks (D < 2 counts as 2), then data on all four
+ * lines, driven by the
+ * FPGA, high nibble first, {IO3, IO2, IO1, IO0}.  Counting the falling edges
+ * after the command's last rising edge from 1, the FPGA drives the four lines
+ * from fall D (one clock or more after the ESP32 releases IO0) and puts the first data nibble out on fall D + 1, so the ESP32 samples it
+ * on the first rising edge after the dummy clocks.  A byte is loaded on the
+ * fall of its high nibble (o_tx_load), and taken as consumed at once
+ * (o_tx_commit in the same cycle): a byte then lasts only two clocks, too
+ * short for the commit-on-first-edge handshake, and a quad read never stops
+ * early (the ESP32 reads what the header offered).  The four outputs are
+ * flip-flops on the falling SCLK edge, as MISO; their inputs (qnib_next) are
+ * prepared after the previous fall, so the system-clock budget is the same
+ * as for MISO (SCLK <= 25 MHz).
  */
  // SPDX-License-Identifier: MIT
 
@@ -71,6 +87,10 @@ module esp_spi_slave (
     input  logic       i_io3,
     output logic       o_miso,
     output logic       o_miso_oe,	// 0: MISO released (quad transaction)
+    output logic       o_io0,		// quad read: FPGA drives IO0 (MOSI pin) ...
+    output logic       o_io2,
+    output logic       o_io3,
+    output logic       o_qoe,		// ... and IO2, IO3 while this is high
 
     // byte interface
     input  logic [7:0] i_tx_byte,	// next byte to send (sampled on o_tx_load)
@@ -82,7 +102,8 @@ module esp_spi_slave (
     output logic       o_tx_commit,	// master clocked the first bit of the loaded byte
     output logic       o_rx_valid,	// o_rx_byte holds a received byte
     output logic [7:0] o_rx_byte,
-    output logic       o_quad		// this transaction is a quad write
+    output logic       o_quad,		// this transaction is a quad write
+    output logic       o_qread		// this transaction is a quad read (after its command byte)
 );
 
     //--------------------------------------------------------------------------
@@ -137,8 +158,14 @@ module esp_spi_slave (
     logic       need_load;		// byte finished: load the next one on the falling edge
     logic       first_bit;		// next rising edge is bit 7 of a loaded byte
     logic       cmd_byte;		// receiving byte 0 (the command byte)
-    logic       quad;			// quad write: MISO released
+    logic       quad;			// quad transaction: MISO released (until a quad read drives it)
     logic       quad_data;		// quad write past byte 0: 4 bits per edge
+    logic       qread;			// quad read, set when its command byte is in
+    logic [3:0] qdummy;			// D from the command
+    logic [4:0] qfall;			// falls since the command (saturates)
+    logic       qhi;			// quad read data: the next fall loads a byte (high nibble)
+    logic       qload;			// quad read: this fall loads a byte
+    logic [7:0] cmd_in;			// the command byte as it completes
 
     assign o_cs_active = !cs_n_s;
     assign o_start     = !cs_n_s &&  cs_n_d;
@@ -150,13 +177,16 @@ module esp_spi_slave (
     // A rising edge in the same cycle as the start strobe counts as bit 7.
     assign bit_base    = o_start ? 3'd0 : bit_cnt;
 
-    assign quad_data   = quad && !cmd_byte;
-    assign o_quad      = quad;
-    assign o_miso_oe   = !quad;
-    assign o_rx_valid  = rise && (quad_data ? (bit_base == 3'd4) : (bit_base == 3'd7));
+    assign quad_data   = quad && !cmd_byte && !qread;
+    assign o_quad      = quad && !qread;
+    assign o_qread     = qread;
+    assign o_rx_valid  = rise && !qread && (quad_data ? (bit_base == 3'd4) : (bit_base == 3'd7));
     assign o_rx_byte   = quad_data ? {rx_sh[3:0], nib_s} : {rx_sh, mosi_s};
-    assign o_tx_load   = o_start || (fall && need_load);
-    assign o_tx_commit = rise && (o_start || first_bit);
+    assign cmd_in      = {rx_sh, mosi_s};
+    // quad read: from fall D+1 on, every other fall loads the next byte
+    assign qload       = fall && qread && qhi && (qfall >= 5'(qdummy));
+    assign o_tx_load   = o_start || (fall && need_load) || qload;
+    assign o_tx_commit = (rise && (o_start || first_bit)) || qload;
 
     //--------------------------------------------------------------------------
     // MISO.  miso_next is what the NEXT falling edge must put on MISO; it is
@@ -198,7 +228,47 @@ module esp_spi_slave (
         end
     end
 
-    assign o_miso = miso_run ? miso_q : tx_sh[7];
+    //--------------------------------------------------------------------------
+    // Quad read outputs.  qnib_next / qoe_next are what the NEXT falling edge
+    // puts on IO3..IO0 and whether the FPGA drives them then; worked out after
+    // each fall (fall k prepares fall k+1, see the header), as miso_next.
+    //--------------------------------------------------------------------------
+    logic [3:0] qnib_next, qnib_q;
+    logic       qoe_next, qoe_q;
+
+    always_ff @(posedge i_clk) begin
+        if (i_rst || cs_n_s || !qread) begin
+            qnib_next <= i_tx_byte[7:4];
+            qoe_next  <= 1'b0;
+        end
+        else if (fall) begin
+            // this was fall qfall+1; prepare fall qfall+2
+            // (6 bits: qfall saturates at 31, so +2 must not wrap)
+            qoe_next <= ({1'b0, qfall} + 6'd2) >= {2'b00, qdummy};
+            if (qload)
+                qnib_next <= i_tx_byte[3:0];	// low nibble of the byte loaded now
+            else
+                qnib_next <= i_tx_byte[7:4];	// high nibble of the next byte (or a dummy)
+        end
+    end
+
+    always_ff @(negedge i_sclk or posedge i_cs_n) begin
+        if (i_cs_n) begin
+            qnib_q <= 4'h0;
+            qoe_q  <= 1'b0;
+        end
+        else begin
+            qnib_q <= qnib_next;
+            qoe_q  <= qoe_next;
+        end
+    end
+
+    assign o_miso    = qoe_q ? qnib_q[1] : (miso_run ? miso_q : tx_sh[7]);
+    assign o_miso_oe = qoe_q || !quad;
+    assign o_io0     = qnib_q[0];
+    assign o_io2     = qnib_q[2];
+    assign o_io3     = qnib_q[3];
+    assign o_qoe     = qoe_q;
 
     //--------------------------------------------------------------------------
     // Shifters
@@ -212,6 +282,10 @@ module esp_spi_slave (
             first_bit <= 1'b1;
             cmd_byte  <= 1'b1;
             quad      <= 1'b0;
+            qread     <= 1'b0;
+            qdummy    <= '0;
+            qfall     <= '0;
+            qhi       <= 1'b1;
         end
         else if (cs_n_s) begin
             // idle: keep the first byte of the next transaction on MISO
@@ -221,6 +295,9 @@ module esp_spi_slave (
             first_bit <= 1'b1;
             cmd_byte  <= 1'b1;
             quad      <= 1'b0;
+            qread     <= 1'b0;
+            qfall     <= '0;
+            qhi       <= 1'b1;
         end
         else begin
             if (o_start) begin
@@ -241,8 +318,18 @@ module esp_spi_slave (
                     rx_sh   <= {rx_sh[5:0], mosi_s};
                     bit_cnt <= bit_base + 3'd1;	// wraps 7 -> 0
                     if (bit_base == 3'd7) begin
-                        need_load <= 1'b1;
                         cmd_byte  <= 1'b0;
+                        // a quad read's bytes are loaded by qload instead
+                        if (cmd_byte && cmd_in[7] && cmd_in[1]) begin
+                            qread  <= 1'b1;
+                            // fall 1 comes half a clock after this edge, too soon
+                            // to prepare it: at least 2 dummy clocks
+                            qdummy <= (cmd_in[6:3] < 4'd2) ? 4'd2 : cmd_in[6:3];
+                            qfall  <= '0;
+                            qhi    <= 1'b1;
+                        end
+                        else if (!qread)
+                            need_load <= 1'b1;
                     end
                     // first bit of the transaction = command bit 7 (QUAD)
                     if (cmd_byte && (bit_base == 3'd0) && mosi_s)
@@ -250,8 +337,16 @@ module esp_spi_slave (
                 end
             end
 
+            // quad read: count falls; bytes alternate high / low nibble
+            if (fall && qread) begin
+                if (qfall != 5'h1F)
+                    qfall <= qfall + 5'd1;
+                if (qfall >= 5'(qdummy))
+                    qhi <= !qhi;
+            end
+
             // change MISO on the falling edge
-            if (fall) begin
+            if (fall && !qread) begin
                 if (need_load) begin
                     tx_sh     <= i_tx_byte;		// next byte, bit 7 on MISO now
                     need_load <= 1'b0;
