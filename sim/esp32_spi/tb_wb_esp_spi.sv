@@ -14,6 +14,10 @@
  *
  * Small FIFOs (64 RX / 32 TX) keep the overflow tests short.
  *
+ * v2.4 test (19): quad reads (command on MOSI, D dummy clocks, then header
+ * bytes 1-7 and payload driven by the FPGA on four lines): 10 / 20 / ~24 MHz,
+ * D = 2 and 5, filler past TX_AVAIL, a CPU refilling the TX FIFO while the
+ * ESP32 reads, and no bus contention on IO0..IO3.
  * v2.0 tests (15-17): quad writes (command on MOSI, payload on four lines;
  * the testbench flags any cycle in which the FPGA and the ESP32 both drive
  * IO1/MISO), the hardware CRC-32, ESP_RXPIX32, and the downscaler's CNN words
@@ -59,7 +63,7 @@ module tb_wb_esp_spi;
 
     // SPI command byte
     localparam logic [7:0] CMD_POLL=8'h00, CMD_WRITE=8'h01, CMD_READ=8'h02, CMD_MBOX=8'h04,
-                           CMD_QWRITE=8'h81;
+                           CMD_QWRITE=8'h81, CMD_QREAD=8'h82;
 
     logic clk = 0, rst = 1;
     always #5 clk = ~clk;		// 100 MHz
@@ -73,6 +77,13 @@ module tb_wb_esp_spi;
     logic esp_io1 = 0, esp_io1_en = 0;	// the ESP32 driving IO1 (quad data)
     localparam realtime T_PAD = 8.0;	// FPGA MISO flip-flop to ESP32 input
     wire  miso_out, miso_oe, io1_pin, miso;
+    // quad read: the FPGA drives IO0 (MOSI pin), IO2, IO3 while qoe
+    wire  io0_out, io2_out, io3_out, qoe;
+    logic esp_drv = 1;			// the ESP32 drives MOSI/IO2/IO3 (not in a quad read's data phase)
+    wire  q0, q2, q3;			// what the ESP32 sees on IO0/IO2/IO3 (after the pad delay)
+    assign #(T_PAD) q0 = qoe ? io0_out : (esp_drv ? mosi : 1'bz);
+    assign #(T_PAD) q2 = qoe ? io2_out : (esp_drv ? io2  : 1'bz);
+    assign #(T_PAD) q3 = qoe ? io3_out : (esp_drv ? io3  : 1'bz);
     logic attn, irq;
     logic ds_we;
     logic [31:0] ds_word;
@@ -89,6 +100,7 @@ module tb_wb_esp_spi;
         .i_wb_data(wdata), .i_wb_sel(4'hF), .o_wb_data(rdata), .o_wb_ack(ack),
         .ESP_SCLK(sclk), .ESP_CS_N(cs_n), .ESP_MOSI(mosi), .ESP_MISO(miso_out),
         .ESP_MISO_OE(miso_oe), .ESP_IO1(io1_pin), .ESP_IO2(io2), .ESP_IO3(io3),
+        .ESP_IO0_OUT(io0_out), .ESP_IO2_OUT(io2_out), .ESP_IO3_OUT(io3_out), .ESP_QOE(qoe),
         .ESP_ATTN(attn), .o_ds_we(ds_we), .o_ds_word(ds_word),
         .i_ext_ds_sel(1'b0), .i_ext_ds_valid(1'b0), .i_ext_ds_byte(8'h00), .o_irq(irq)
     );
@@ -99,6 +111,9 @@ module tb_wb_esp_spi;
     // bus contention on IO1: both ends driving
     int contention = 0;
     always @(posedge clk) if (miso_oe === 1'b1 && esp_io1_en) contention++;
+    // ... and on IO0/IO2/IO3 in a quad read
+    int qcontention = 0;
+    always @(posedge clk) if (qoe === 1'b1 && esp_drv) qcontention++;
 
     // CNN words from the downscaler
     logic [31:0] ds_got [$];
@@ -130,6 +145,23 @@ module tb_wb_esp_spi;
             i += 4;
         end
         while (i < b.size()) begin wr(R_TXDATA, {24'h0, b[i]}); i++; end
+    endtask
+
+    // as cpu_send, but waits for room in the TX FIFO (ESP_LEVEL[31:16])
+    task automatic cpu_send_fc(input logic [7:0] b [$]);
+        logic [31:0] q;
+        int i = 0;
+        while (i < b.size()) begin
+            rd(R_LEVEL, q);
+            if (TX_N - int'(q[31:16]) >= 4 && b.size() - i >= 4) begin
+                wr(R_TXDATA32, {b[i+3], b[i+2], b[i+1], b[i]});
+                i += 4;
+            end
+            else if (TX_N - int'(q[31:16]) >= 1 && b.size() - i < 4) begin
+                wr(R_TXDATA, {24'h0, b[i]});
+                i++;
+            end
+        end
     endtask
 
     // read n received bytes (4 at a time where possible)
@@ -225,6 +257,40 @@ module tb_wb_esp_spi;
         esp_io1_en = 0;
         io2 = 1; io3 = 1; mosi = 0;
         cs_n = 1;
+        #(t_gap);
+    endtask
+
+    // quad read: CMD 0x82 | D << 3 on MOSI, D dummy clocks (the ESP32 stops
+    // driving after the command), then 2 clocks per byte on all four lines,
+    // sampled just before each rising edge.  Returns 7 header bytes + n.
+    task automatic spi_quad_read(input int d, input int n, output logic [7:0] rx [$]);
+        logic [7:0] cmd;
+        logic [3:0] hi;
+        cmd = CMD_QREAD | 8'(d << 3);
+        rx.delete();
+        cs_n = 0;
+        #(t_css);
+        for (int k = 7; k >= 0; k--) begin
+            mosi = cmd[k];
+            #(hp); sclk = 1; #(hp); sclk = 0;
+        end
+        esp_drv = 0;					// released at the last falling edge
+        for (int k = 0; k < ((d < 2) ? 2 : d); k++) begin
+            #(hp); sclk = 1; #(hp); sclk = 0;
+        end
+        for (int i = 0; i < 7 + n; i++) begin
+            for (int nb = 1; nb >= 0; nb--) begin
+                #(hp - 2.0);				// 2 ns before the rising edge
+                if (nb) hi = {q3, q2, miso, q0};
+                else    rx.push_back({hi, q3, q2, miso, q0});
+                #(2.0); sclk = 1; #(hp); sclk = 0;
+            end
+        end
+        #(t_csh);
+        cs_n = 1;
+        #(T_PAD);
+        esp_drv = 1;
+        mosi = 0; io2 = 1; io3 = 1;
         #(t_gap);
     endtask
 
@@ -833,6 +899,59 @@ module tb_wb_esp_spi;
             wr(R_DSCTRL, 0);
             $display("[%0t] 18. JPEG pass 2 (pixels -> CPU): done, %0d pixel-pair errors", $time, bad);
         end
+        // ===== 19. quad reads (v2.4) =====
+        begin
+            realtime qrate [3] = '{50.0, 25.0, 20.5};	// 10, 20, ~24.4 MHz
+            int      qd [3] = '{2, 2, 5};
+            wr(R_USER, 32'h0000_5A3C);
+            for (int r = 0; r < 3; r++) begin
+                hp = qrate[r];
+                rand_bytes(TX_N - 4, a);
+                cpu_send(a);
+                repeat (5) @(posedge clk);
+                // read 4 more than queued: those are filler and remove nothing
+                spi_quad_read(qd[r], a.size() + 4, c);
+                `CHECK(c[0][7:4] === 4'd1, ("quad read flags %02h (misaligned?)", c[0]))
+                `CHECK({c[3], c[4]} == a.size(), ("quad read tx_avail %0d", {c[3], c[4]}))
+                `CHECK({c[5], c[6]} === 16'h5A3C, ("quad read user %02h%02h", c[5], c[6]))
+                b.delete();
+                for (int i = 7; i < 7 + a.size(); i++) b.push_back(c[i]);
+                expect_bytes(b, a, $sformatf("quad read @ %.1f MHz, D=%0d", 500.0 / hp, qd[r]));
+                for (int i = 7 + a.size(); i < c.size(); i++)
+                    `CHECK(c[i] === 8'h00, ("quad read filler byte %0d = %02h", i, c[i]))
+                rd(R_LEVEL, q);  `CHECK(q[31:16] == 0, ("TX level after quad read %0d", q[31:16]))
+                // a single-line read still works afterwards
+                cpu_send('{8'h11, 8'h22});
+                esp_txn(CMD_READ, 0, none, 2, h, b);
+                `CHECK(b.size() == 2 && b[0] === 8'h11 && b[1] === 8'h22, ("single read after quad"))
+                $display("[%0t] 19. quad read @ %.1f MHz, D=%0d: done", $time, 500.0 / hp, qd[r]);
+            end
+            // the CPU refills the FIFO while the ESP32 reads fixed-size quad reads
+            hp = 25.0;
+            rand_bytes(400, a);
+            b.delete();
+            fork
+                cpu_send_fc(a);
+                begin
+                    int left = a.size(), guard = 0;
+                    while (left > 0 && guard < 400) begin
+                        int avail, take;
+                        spi_quad_read(2, TX_N, c);
+                        avail = {c[3], c[4]};
+                        take  = (avail < TX_N) ? avail : TX_N;
+                        for (int i = 0; i < take; i++) b.push_back(c[7 + i]);
+                        left -= take;
+                        guard++;
+                    end
+                end
+            join
+            expect_bytes(b, a, "quad reads while the CPU refills");
+            `CHECK(qcontention == 0, ("IO0/IO2/IO3 driven by both ends for %0d cycles", qcontention))
+            wr(R_USER, 0);
+            hp = 50.0;
+            $display("[%0t] 19. quad read stream (400 bytes, CPU refilling): done", $time);
+        end
+
         `CHECK(contention == 0, ("IO1 driven by both ends for %0d cycles", contention))
 
         if (errors == 0) $display("*** TEST PASSED ***");

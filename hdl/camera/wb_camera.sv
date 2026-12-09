@@ -2,8 +2,8 @@
  * @file	wb_camera.sv
  * @brief	Wishbone peripheral for an OV5640 DVP camera (Waveshare OV5640 Camera Board (B))
  *
- * @date	03-Dec-2026
- * @version	1.0
+ * @date	06-Dec-2026
+ * @version	1.1 (hardware JPEG encoder at 0x80)
  *
  * @detail
  * Connects the camera (Pmods JA/JB, see constraints) to the rest of the
@@ -85,6 +85,26 @@
  *                        because the LCD FIFO was above CAM_LCDTHR at the frame start
  *   0x4C CAM_LIVE     RW [0] live view to the LCD (cleared by an LCD capture)
  *
+ * Hardware JPEG encoder (jpeg_enc.sv; 320 x 320 frames only, YCbCr 4:2:2,
+ * Annex K Huffman tables): encodes whole camera frames, independent of the
+ * sinks above.  Software writes the file header (SOI DQT SOF0 DHT SOS) and EOI;
+ * the encoder delivers the scan.  Frames go into the output FIFO back to back;
+ * JPG_LEN gives each frame's length in order (words of a frame: (len+3)/4).
+ *   0x80 JPG_CTRL     RW [0] CONT   encode every frame
+ *                        [1] ONE    encode the next frame (clears when it starts)
+ *                        W  [2] RESET  clear the encoder, its FIFO and the length queue
+ *   0x84 JPG_STATUS   RO [0] BUSY      a frame is being encoded
+ *                        [1] LEN_AVAIL JPG_LEN holds a frame
+ *                    W1C [16] DONE     a frame finished
+ *                        [17] BAD      a frame was bad (strip overrun, output FIFO
+ *                                      overflow, frame cut short): JPG_LEN[30]
+ *                        [18] LEN_OVF  a frame finished while the length queue was full
+ *   0x88 JPG_LEN      RO pops the next finished frame: [31] VALID, [30] BAD
+ *                        (discard its words), [23:0] bytes of scan data
+ *   0x8C JPG_DATA     RO next output word, first byte in [7:0] (0 if JPG_LEVEL = 0)
+ *   0x90 JPG_LEVEL    RO [15:0] words waiting, [31:16] output FIFO depth in words
+ *   0x94 JPG_QTAB     W  [22:16] entry (zigzag k, +64 for chroma), [15:0] round(65536 / Q)
+ *
  * Bus notes: as the other MBC_WB peripherals (request captured on the
  * one-cycle STB, one outstanding access, 32-bit accesses, i_wb_sel ignored).
  */
@@ -154,6 +174,14 @@ module wb_camera #(
     localparam logic [4:0] R_ID       = 5'h11;
     localparam logic [4:0] R_DROPS    = 5'h12;
     localparam logic [4:0] R_LIVE     = 5'h13;
+    // JPEG encoder, offset 0x80 + 4 * n
+    localparam logic [4:0] J_CTRL     = 5'h00;
+    localparam logic [4:0] J_STATUS   = 5'h01;
+    localparam logic [4:0] J_LEN      = 5'h02;
+    localparam logic [4:0] J_DATA     = 5'h03;
+    localparam logic [4:0] J_LEVEL    = 5'h04;
+    localparam logic [4:0] J_QTAB     = 5'h05;
+    localparam int         JPG_OUT_LG = 10;		// output FIFO 4 KB (one RAMB36)
 
     localparam logic [1:0]  T_CMD   = 2'b00;
     localparam logic [1:0]  T_PIXEL = 2'b10;
@@ -554,8 +582,20 @@ module wb_camera #(
     //--------------------------------------------------------------------------
     // Wishbone registers
     //--------------------------------------------------------------------------
+    // JPEG encoder signals
+    logic        jacc, jd_pend, jd_rd, lq_pop;
+    logic        jpg_cont, jpg_one, jpg_rst, jpg_en;
+    logic        jst_done, jst_bad, jst_lovf;
+    logic [2:0]  lq_n;
+    logic [24:0] lq [0:3];		// {bad, bytes}
+    logic [31:0] jenc_data;
+    logic        jenc_valid, jenc_busy, jenc_done, jenc_bad;
+    logic [JPG_OUT_LG+1:0] jenc_level;
+    logic [23:0] jenc_len;
+
     assign wa = i_wb_addr[6:2];
     assign acc = i_wb_cyc && i_wb_stb && (i_wb_addr[15:7] == 9'd0);
+    assign jacc = i_wb_cyc && i_wb_stb && (i_wb_addr[15:7] == 9'd1);
     assign wr  = i_wb_cyc && i_wb_stb && i_wb_we;
     assign rd  = i_wb_cyc && i_wb_stb && !i_wb_we;
 
@@ -572,6 +612,7 @@ module wb_camera #(
             o_wb_ack    <= 1'b0;
             o_wb_data   <= '0;
             pix_rd_pend <= 1'b0;
+            jd_pend     <= 1'b0;
             xclk_en     <= 1'b0;
             pwdn        <= 1'b0;
             cam_rst     <= 1'b1;
@@ -604,8 +645,39 @@ module wb_camera #(
                 o_wb_ack    <= 1'b1;
                 o_wb_data   <= pf_dout;
             end
+            else if (jd_pend) begin
+                // JPG_DATA: the next word reaches the output stage
+                if (jenc_valid) begin
+                    jd_pend   <= 1'b0;
+                    o_wb_ack  <= 1'b1;
+                    o_wb_data <= jenc_data;
+                end
+            end
             else if (i_wb_cyc && i_wb_stb) begin
-                if (!acc) begin
+                if (jacc) begin
+                    // JPEG encoder registers (writes: see the JPEG block below)
+                    o_wb_ack  <= 1'b1;
+                    o_wb_data <= '0;
+                    if (!i_wb_we) begin
+                        case (wa)
+                            J_CTRL:   o_wb_data <= {30'h0, jpg_one, jpg_cont};
+                            J_STATUS: o_wb_data <= {13'h0, jst_lovf, jst_bad, jst_done,
+                                                    14'h0, (lq_n != 3'd0), jenc_busy};
+                            J_LEN:    o_wb_data <= (lq_n != 3'd0) ? {1'b1, lq[0][24], 6'h0, lq[0][23:0]} : 32'h0;
+                            J_DATA: begin
+                                if (jenc_valid)
+                                    o_wb_data <= jenc_data;		// jd_rd pops it
+                                else if (jenc_level != '0) begin
+                                    o_wb_ack <= 1'b0;			// coming from the FIFO
+                                    jd_pend  <= 1'b1;
+                                end
+                            end
+                            J_LEVEL:  o_wb_data <= {16'(1 << JPG_OUT_LG), 16'(jenc_level)};
+                            default:  o_wb_data <= '0;
+                        endcase
+                    end
+                end
+                else if (!acc) begin
                     o_wb_ack  <= 1'b1;
                     o_wb_data <= '0;
                 end
@@ -691,6 +763,89 @@ module wb_camera #(
             end
         end
     end
+
+    //--------------------------------------------------------------------------
+    // JPEG encoder
+    //--------------------------------------------------------------------------
+    logic jwr;
+    assign jwr = wr && jacc;
+    assign jd_rd  = jd_pend ? jenc_valid : (rd && jacc && (wa == J_DATA) && jenc_valid && !pix_rd_pend);
+    assign lq_pop = rd && jacc && (wa == J_LEN) && (lq_n != 3'd0) && !pix_rd_pend && !jd_pend;
+
+    always_ff @(posedge i_clk) begin
+        jpg_rst <= 1'b0;
+        if (i_reset) begin
+            jpg_cont <= 1'b0;
+            jpg_one  <= 1'b0;
+            jst_done <= 1'b0;
+            jst_bad  <= 1'b0;
+            jst_lovf <= 1'b0;
+            lq_n     <= '0;
+        end
+        else begin
+            if (jwr && wa == J_CTRL) begin
+                jpg_cont <= i_wb_data[0];
+                jpg_one  <= i_wb_data[1];
+                jpg_rst  <= i_wb_data[2];
+            end
+            else if (rx_fs && jpg_en)
+                jpg_one <= 1'b0;		// the encoder takes this frame
+            if (jwr && wa == J_STATUS) begin
+                if (i_wb_data[16]) jst_done <= 1'b0;
+                if (i_wb_data[17]) jst_bad  <= 1'b0;
+                if (i_wb_data[18]) jst_lovf <= 1'b0;
+            end
+            // length queue (4 frames)
+            if (jpg_rst) lq_n <= '0;
+            else begin
+                logic [2:0] n;
+                n = lq_n;
+                if (lq_pop) begin
+                    lq[0] <= lq[1]; lq[1] <= lq[2]; lq[2] <= lq[3];
+                    n = n - 3'd1;
+                end
+                if (jenc_done) begin
+                    jst_done <= 1'b1;
+                    if (jenc_bad) jst_bad <= 1'b1;
+                    if (n == 3'd4) jst_lovf <= 1'b1;
+                    else begin
+                        lq[n[1:0]] <= {jenc_bad, jenc_len};
+                        n = n + 3'd1;
+                    end
+                end
+                lq_n <= n;
+            end
+        end
+    end
+
+    // only whole 320 x 320 frames are encoded
+    assign jpg_en = (jpg_cont || jpg_one) && (img_w == 12'd320) && (img_h == 12'd320);
+
+    jpeg_enc #(
+        .W      (320),
+        .H      (320),
+        .OUT_LG (JPG_OUT_LG)
+    ) u_jpeg (
+        .i_clk         (i_clk),
+        .i_rst         (i_reset || jpg_rst),
+        .i_enable      (jpg_en),
+        .i_frame_start (rx_fs),
+        .i_pix_valid   (rx_pv && in_win),
+        .i_pix         (rx_pix),
+        .i_x           (rx_x),
+        .i_y           (rx_y),
+        .i_q_we        (jwr && wa == J_QTAB),
+        .i_q_addr      (i_wb_data[22:16]),
+        .i_q_data      (i_wb_data[15:0]),
+        .i_rd          (jd_rd),
+        .o_rd_data     (jenc_data),
+        .o_rd_valid    (jenc_valid),
+        .o_level       (jenc_level),
+        .o_busy        (jenc_busy),
+        .o_done        (jenc_done),
+        .o_bad         (jenc_bad),
+        .o_len         (jenc_len)
+    );
 
     // unused
     logic unused_ok;

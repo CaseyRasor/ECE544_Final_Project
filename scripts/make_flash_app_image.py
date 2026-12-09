@@ -2,7 +2,7 @@
 """
 Build the QSPI flash application image for sw/apps/flash_bootloader.c.
 
-Reads the application's ELF (e.g. ddr2_test/build/ddr2_test.elf), takes its
+Reads the application's ELF (e.g. final_application/build/final_application.elf), takes its
 PT_LOAD program segments (the vectors at 0x0 and the DDR2 image at
 0x8800_0000) and writes one little-endian binary:
 
@@ -20,7 +20,7 @@ checks crc (zlib CRC-32 of the file_size bytes).  The output is written to
 flash at 0x0080_0000 by scripts/make_flash_mcs.tcl.
 
 Usage:
-  python scripts/make_flash_app_image.py ddr2_test/build/ddr2_test.elf flash/app_image.bin
+  python scripts/make_flash_app_image.py final_application/build/final_application.elf flash/app_image.bin
 """
 
 import struct

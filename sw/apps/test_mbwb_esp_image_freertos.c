@@ -47,7 +47,7 @@
  * speed-up off again, so its effect shows in the timing:
  *
  *   SW0  frame buffer          up: draw each row on the LCD as it arrives
- *   SW1  LCD SPI at 25 MHz     up: 12.5 MHz (the driver default)
+ *   SW1  LCD SPI at 50 MHz     up: 25 MHz
  *   SW2  FIFO read as words    up: byte by byte, plus a separate pixel pass
  *                                  (RGB888: words = pixels converted by the
  *                                  hardware, ESP_RXPIX888; needs SW7/SW8 down)
@@ -146,13 +146,13 @@
  * degrees clockwise (each rotation step turns it 90 degrees clockwise).  If
  * the screen is upside down, use MBWB_LCD_ROTATION_PORTRAIT_FLIPPED. */
 #define LCD_ROTATION        MBWB_LCD_ROTATION_PORTRAIT_FLIPPED	/* LCD on JC, mounted turned 180 (2026-12-04) */
-/* LCD SPI clock = 100 MHz / (2 * (DIV + 1)): 1 = 25 MHz, 2 = 16.7 MHz, 3 = 12.5 MHz
+/* LCD SPI clock = 100 MHz / (2 * (DIV + 1)): 0 = 50 MHz (the maximum), 1 = 25 MHz, 3 = 12.5 MHz
  * (driver default).  A 320x320 image is 1.64 Mbit, so the LCD alone needs
- * 131 ms at 12.5 MHz but 66 ms at 25 MHz.  The ST7796S datasheet asks for
+ * 66 ms at 25 MHz but 33 ms at 50 MHz.  The ST7796S datasheet asks for
  * <= 15 MHz writes, but most modules run faster; if the picture shows
  * speckles or wrong colours, use 2 (or 3). */
-#define LCD_CLKDIV          1U
-#define LCD_CLKDIV_SLOW     3U          /* SW1 up: the driver default */
+#define LCD_CLKDIV          0U
+#define LCD_CLKDIV_SLOW     1U          /* SW1 up */
 
 /* Demo switches (see the header comment): up = that speed-up off. */
 #define SW_STREAM           0x0001U
@@ -775,7 +775,7 @@ static void read_mode(u32 index, bool video)
                (sw & 0x04U) ? '1' : '0', (sw & 0x02U) ? '1' : '0', (sw & 0x01U) ? '1' : '0',
                mode.buffered ? "frame buffer" : "streaming",
                mode.quad ? "quad offered" : "single-line",
-               mode.lcd_fast ? "25" : "12.5",
+               mode.lcd_fast ? "50" : "25",
                mode.fifo_words ? "words" : "bytes",
                mode.hw_crc ? "hardware" : mode.crc4 ? "software 4 bytes/step" : "software 1 byte/step",
                mode.hw_down ? "hardware" : mode.down_fast ? "software fast" : "software per pixel",

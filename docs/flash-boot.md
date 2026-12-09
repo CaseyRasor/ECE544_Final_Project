@@ -19,14 +19,14 @@ Power on
              ├─ reads the application image from flash 0x0080_0000
              ├─ checks its header and CRC-32s, copies it into DDR2
              └─ writes the app's vectors and jumps to it
-                 └─ the FreeRTOS app (software_CNN) runs as it does from Vitis
+                 └─ the FreeRTOS app (final_application) runs as it does from Vitis
 ```
 
 There are two programs, each built on its own Vitis domain:
 
-| | Bootloader `flash_boot` | Application `software_CNN` |
+| | Bootloader `flash_boot` | Application `final_application` |
 |---|---|---|
-| Source | `sw/apps/flash_bootloader.c` | `sw/apps/test_mbwb_esp_image_swcnn_freertos.c`, hardware and software CNN (or any DDR2 app, e.g. `ddr2_test`) |
+| Source | `sw/apps/flash_bootloader.c` | `sw/apps/final_application.c`, the demo (or any DDR2 FreeRTOS app) |
 | Vitis domain | **standalone** | **FreeRTOS** |
 | Runs from | 32 KB local BRAM, merged into the bitstream | DDR2 (`0x8800_0000`) |
 | Stored in flash | inside the bitstream, at `0x0` | app image, at `0x0080_0000` |
@@ -40,7 +40,7 @@ the app's own FreeRTOS.
 | Address | Contents |
 |---|---|
 | `0x0000_0000` | Bitstream with the bootloader (compressed, under 3.8 MB) |
-| `0x0080_0000` | Application image (about 560 KB for `software_CNN`, 75 KB for `ddr2_test`; up to 8 MB) |
+| `0x0080_0000` | Application image (about 370 KB for `final_application`; up to 8 MB) |
 | rest | unused (erased) |
 
 ### Hardware it relies on
@@ -104,7 +104,7 @@ script reads both.
 5. Check that the build output's memory map (or `mb-objdump -h flash_boot.elf`) puts `.text` below `0x8000`, not at `0x8800_0000`.
 
 ### 4. Vitis: the application
-Rebuild `ddr2_test` (FreeRTOS domain) against the updated platform, as usual.
+Rebuild `final_application` (FreeRTOS domain) against the updated platform, as usual.
 
 ### 5. Check the bootloader over JTAG (recommended)
 Program the new bitstream and run `flash_boot` from Vitis, with a terminal
@@ -159,7 +159,7 @@ initial values aren't reloaded. The ESP32 can send images straight away.
 
 | What changed | Rebuild | Program |
 |---|---|---|
-| Application code only (`sw/apps/…`, drivers) | `software_CNN` in Vitis, then `source scripts/make_flash_mcs.tcl` | `flash_app_only.mcs` |
+| Application code only (`sw/apps/…`, drivers) | `final_application` in Vitis, then `source scripts/make_flash_mcs.tcl` | `flash_app_only.mcs` |
 | Bootloader (`flash_bootloader.c`) | `flash_boot` in Vitis, then the script | `flash_full.mcs` |
 | HDL, constraints or block design | Full setup steps 1–4, then the script | `flash_full.mcs` |
 
@@ -182,7 +182,7 @@ To go back to JTAG-only use, move JP1 back to JTAG. Nothing needs erasing.
 ## Script options
 
 `scripts/make_flash_mcs.tcl` uses `flash_boot/build/flash_boot.elf` and
-`software_CNN/build/software_CNN.elf` by default (it was `ddr2_test` until 2026-12-03). To use other ELFs:
+`final_application/build/final_application.elf` by default (since 2026-12-06; before that `software_CNN`, and `ddr2_test` until 2026-12-03). To use other ELFs:
 
 ```tcl
 set flash_boot_elf C:/path/to/bootloader.elf
@@ -193,7 +193,7 @@ source scripts/make_flash_mcs.tcl
 or `vivado -mode batch -source scripts/make_flash_mcs.tcl -tclargs boot.elf app.elf`.
 
 `scripts/make_flash_app_image.py` can be run on its own:
-`python scripts/make_flash_app_image.py ddr2_test/build/ddr2_test.elf flash/app_image.bin`.
+`python scripts/make_flash_app_image.py final_application/build/final_application.elf flash/app_image.bin`.
 It prints each segment and refuses ELFs the bootloader would reject.
 
 The script needs `updatemem` (part of Vivado) and Python 3 on `PATH`.

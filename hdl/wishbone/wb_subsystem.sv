@@ -66,7 +66,8 @@ module wb_subsystem (
     LCD_SCLK, LCD_MOSI, LCD_CS_N, LCD_DC, LCD_RST_N, LCD_BL,
 
     // ESP32 SPI link
-    ESP_SCLK, ESP_CS_N, ESP_MOSI, ESP_MISO, ESP_MISO_OE, ESP_IO1, ESP_IO2, ESP_IO3, ESP_ATTN,
+    ESP_SCLK, ESP_CS_N, ESP_MOSI, ESP_MISO, ESP_MISO_OE, ESP_IO1, ESP_IO2, ESP_IO3,
+    ESP_IO0_OUT, ESP_IO2_OUT, ESP_IO3_OUT, ESP_QOE, ESP_ATTN,
 
     // OV5640 camera
     CAM_PCLK, CAM_VSYNC, CAM_HREF, CAM_D, CAM_XCLK, CAM_PWDN, CAM_RESET_LOW,
@@ -141,6 +142,10 @@ module wb_subsystem (
     input  logic ESP_IO1;		// the MISO pin read back: quad data
     input  logic ESP_IO2;		// quad data
     input  logic ESP_IO3;		// quad data
+    output logic ESP_IO0_OUT;		// quad read: FPGA drives the MOSI pin (IO0),
+    output logic ESP_IO2_OUT;		//   IO2 and IO3 while ESP_QOE is high
+    output logic ESP_IO3_OUT;
+    output logic ESP_QOE;
     output logic ESP_ATTN;		// FPGA -> ESP32 attention request (active high)
 
     // OV5640 camera (Pmods JA/JB); the open-drain pins are built at the top level
@@ -468,6 +473,10 @@ module wb_subsystem (
 	.ESP_IO1(ESP_IO1),
 	.ESP_IO2(ESP_IO2),
 	.ESP_IO3(ESP_IO3),
+	.ESP_IO0_OUT(ESP_IO0_OUT),
+	.ESP_IO2_OUT(ESP_IO2_OUT),
+	.ESP_IO3_OUT(ESP_IO3_OUT),
+	.ESP_QOE(ESP_QOE),
 	.ESP_ATTN(ESP_ATTN),
 
 	.o_ds_we(ds_we),

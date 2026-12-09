@@ -5,10 +5,31 @@
  *          camera on Pmods JA/JB (wb_camera, Wishbone region 6), with live
  *          view on the LCD and one-button capture + classification.
  *
+ * DEMO SWITCHES (2026-12-06; up = the slow version, down = fast):
+ *   SW0   software CNN on the MicroBlaze instead of the hardware CNN
+ *         (Wi-Fi images; in camera mode the BTNC shot)
+ *   SW1   single-line SPI from the ESP32 instead of quad (Wi-Fi mode)
+ *   SW2   software JPEG decoder (sw_jpeg.c) instead of the link's hardware
+ *         decoder, for JPEG uploads (the browser's "JPEG compression" box);
+ *         the CNN input is then downscaled in software too
+ *   SW3   MicroBlaze caches off (both modes: very slow)
+ *   SW14  LCD SPI clock 25 MHz instead of 50 (both modes; in camera mode
+ *         ~13 fps instead of ~25, and no zoom: 232 us camera lines)
+ *   SW15  camera mode instead of Wi-Fi images
+ *   Every other speed-up is always on: frame buffer, FIFO read as words,
+ *   hardware CRC-32 and downscale in the SPI link, hardware camera -> LCD
+ *   live view.  JPEG vs raw upload is the browser's "JPEG compression" box.
+ *   LEDs 0-3 and 14 show the switches, LED15 camera mode.
+ *
  * CAMERA MODE (what this copy adds):  SW15 up.
  *   Live view   the camera's 320x320 RGB565 frames go straight from wb_camera
- *               into the LCD's FIFO (no CPU per pixel), ~25 fps.
- *   BTNC        capture: the next whole frame goes to the LCD (where it stays
+ *               into the LCD's FIFO (no CPU per pixel), ~25 fps (50 MHz SPI).
+ *   Live CNN    while live, the hardware CNN classifies the frames
+ *               continuously (each frame also goes to the downscaler; the CNN
+ *               takes 0.8 ms) and the bottom band shows the class, or "No
+ *               animal detected" when all four scores are below
+ *               CAM_NO_ANIMAL_SCORE.  See cls_band().
+ *   BTNC        freeze: the next whole frame goes to the LCD (where it stays
  *               frozen) and, at the same time, to the CNN downscaler, so the
  *               CNN classifies exactly the picture on the screen.  The CNN
  *               starts the moment the frame is in; the result is shown as for
@@ -17,12 +38,16 @@
  *   BTNU        back to the live view (also after CAM_HOLD_MS, or on BTNC,
  *               which goes live and captures again at once).
  *   BTNL/BTNR   zoom out / in: the square of the sensor that is scaled to
- *               320x320 (1936 .. 640 sensor pixels, MBWB_CAM_ov5640SetZoom).
+ *               320x320 (1920 .. 320 sensor pixels, 320 = 1:1, MBWB_CAM_ov5640SetZoom).
  *   BTND        camera measurements on the console (PCLK, frame and line
  *               times, frames sent to / cut / skipped by the LCD).
- *   SW2         LCD SPI clock: down 50 MHz with 116 us camera lines (~25 fps),
- *               up 25 MHz with 232 us lines (~12 fps, zoom up to level 3), in
- *               case the LCD module does not take 50 MHz.
+ *   fps         on the left 7-segment digits; BTND prints the breakdown.
+ *   SW14        LCD clock: down 50 MHz with 116 us camera lines (~25 fps,
+ *               zoom up to level 3), up 25 MHz with 232 us lines (~13 fps,
+ *               zoom level 0 only: HTS would pass 8191).  wb_lcd v1.4 has no
+ *               faster rate (above 50 MHz the panel went white).
+ *   (The CPU live path, cam_preview + video_display, is still in the code
+ *   but no switch selects it: CAM_CPU_VIEW.)
  *   No camera   if the OV5640 does not answer, the peripheral's built-in
  *               moving colour bars stand in for it, so the whole path (live
  *               view, capture, downscaler, CNN) can be tried without one.
@@ -50,11 +75,8 @@
  *             receive + software CNN).  The hardware CNN still runs (0.8 ms) so
  *             the console can show both scores, whether they are identical, the
  *             speedup and where the software time goes, by layer type.
- *   At start-up the software CNN also runs the 5 built-in test images
- *   (cnn_test_images.h) and checks them against the hardware's scores.
- *   The other modes moved up one switch (SW1-SW9); SW6 (caches off) applies to
- *   the software CNN too (very slow).
- *   Sources: this file + sw_cnn.c + sw_cnn_model.c (+ the drivers as before).
+ *   SW3 (caches off) applies to the software CNN too (very slow).
+ *   Sources: this file + sw_cnn.c + sw_cnn_model.c + sw_jpeg.c (+ the drivers).
  *
  * Original description:
  *   FreeRTOS: receive 320x320 RGB565 images from the ESP32 over the SPI
@@ -103,11 +125,12 @@
 #include "MBWB_CAM.h"
 #include "MBWB_CNN.h"
 #include "sw_cnn.h"
-#include "cnn_test_images.h"
+#include "sw_jpeg.h"
 #include "MBWB_ESPSPI.h"
 #include "MBWB_HW.h"
 #include "MBWB_LCD.h"
 #include "MBWB_SSEG.h"
+#include "sleep.h"
 #include "xil_cache.h"
 #include "xil_io.h"
 #include "xil_printf.h"
@@ -135,38 +158,43 @@
  * 131 ms at 12.5 MHz but 66 ms at 25 MHz.  The ST7796S datasheet asks for
  * <= 15 MHz writes, but most modules run faster; if the picture shows
  * speckles or wrong colours, use 2 (or 3). */
-#define LCD_CLKDIV          1U
-#define LCD_CLKDIV_SLOW     3U          /* SW2 up: the driver default */
+#define LCD_CLKDIV          0U          /* 50 MHz (wb_lcd v1.4's fastest) */
+#define LCD_CLKDIV_SLOW     1U          /* SW14 up: 25 MHz */
 
 /* Demo switches (see the header comment): up = that speed-up off. */
 #define SW_SOFT_CNN         0x0001U     /* SW0 up: classify with the software CNN */
-#define SW_STREAM           0x0002U
-#define SW_LCD_SLOW         0x0004U
-#define SW_FIFO_BYTES       0x0008U
-#define SW_CRC_BYTES        0x0010U
-#define SW_DOWN_SLOW        0x0020U
-#define SW_NO_CACHE         0x0040U
-#define SW_SINGLE           0x0080U
-#define SW_CRC_SW           0x0100U
-#define SW_DOWN_SW          0x0200U
-#define SW_MODES            0x03FFU
+#define SW_SINGLE           0x0002U     /* SW1 up: single-line SPI from the ESP32, not quad */
+#define SW_SOFT_JPEG        0x0004U     /* SW2 up: JPEG decoded in software, not hardware */
+#define SW_NO_CACHE         0x0008U     /* SW3 up: caches off */
+#define SW_LCD_SLOW         0x4000U     /* SW14 up: LCD at 25 MHz, not 50 */
+#define SW_MODES            0x400FU
 #define SW_CAMERA           0x8000U     /* SW15 up: camera mode */
+#define CAM_CPU_VIEW        false       /* live view through the CPU (no switch any more) */
 
 /* Camera mode */
 #define CAM_HOLD_MS         5000U       /* result on screen, then back to live */
 #define CAM_CAPTURE_MS      300U        /* a capture waits <= 1 frame, then takes 1 */
+/* Live classification: the network has no "nothing" class, so "No animal
+ * detected" means even the best of the four int8 scores is below this.
+ * (The scores are often all negative for a real animal too, e.g. best -19:
+ * watch them on the LCD / BTND with an empty scene and tune.) */
+#define CAM_NO_ANIMAL_SCORE (-30)
+#define CAM_CLS_DRAW_MS     500U        /* redraw changed scores at most this often */
 #define CAM_ZOOM_DEFAULT    1U          /* 1536 sensor pixels square */
 #define CAM_FLIP            true        /* image orientation (0x3820/0x3821) */
 #define CAM_MIRROR          false
-#define CAM_LCD_CLKDIV      0U          /* 50 MHz: 109 us per LCD line */
-#define CAM_LCD_CLKDIV_SLOW 1U          /* SW2 up: 25 MHz */
-#define CAM_LINE_US         116U        /* camera line period for the 50 MHz LCD */
-#define CAM_LINE_US_SLOW    232U        /* ... for 25 MHz */
+/* LCD SPI clock and camera line period: 50 MHz SCLK (32.8 ms per frame,
+ * the fastest wb_lcd v1.4 has; 66.7 MHz and up turned the panel white) and
+ * 116 us camera lines: ~25 fps. */
+#define CAM_LCD_CLKDIV      MBWB_LCD_CLKDIV_50MHZ
+#define CAM_LINE_US         116U
+#define CAM_LCD_CLKDIV_SLOW 1U          /* SW14 up: 25 MHz (65.6 ms per frame) */
+#define CAM_LINE_US_SLOW    232U        /* ... with 232 us camera lines (zoom level 0 only) */
 /* Built-in test bars: PCLK 12.5 MHz, 640 data + hblank PCLKs per line */
 #define CAM_TP_PCLKDIV      3U
-#define CAM_TP_HBLANK       760U        /* 112 us lines */
-#define CAM_TP_HBLANK_SLOW  2260U       /* 232 us lines */
-#define CAM_TP_VBLANK       20U
+#define CAM_TP_HBLANK       760U        /* 112 us lines: 27 fps */
+#define CAM_TP_HBLANK_SLOW  2260U       /* 232 us lines: 13 fps (SW14 up) */
+#define CAM_TP_VBLANK       8U
 
 /* Pushbuttons (MBWB_BIO_getButtons: {BTNC, BTNU, BTND, BTNL, BTNR}) */
 #define BTN_R               0x01U
@@ -250,9 +278,9 @@ static VideoDisplay video_display;
 typedef struct {
     u16  sw;
     bool buffered, lcd_fast, fifo_words, crc4, down_fast, caches;
-    bool quad, hw_crc, hw_down, soft_cnn;
+    bool quad, hw_crc, hw_down, soft_cnn, soft_jpeg;
 } Mode;
-static Mode mode = { 0U, true, true, true, true, true, true, true, true, true, false };
+static Mode mode = { 0U, true, true, true, true, true, true, true, true, true, false, false };
 static bool caches_on;                                   /* set by caches_enable() */
 static void caches_enable(void);
 static void caches_disable(void);
@@ -357,12 +385,23 @@ static u32 crc_update_bytes(u32 crc, const u8 *p, u32 n)
 /* ---------------- LCD drawing ---------------- */
 
 /* Text centered in a box; the box is cleared first. */
+/* Text centred in a box.  Text too wide for the box is drawn smaller (down
+ * to scale 1) and then cut to the characters that fit, so it never runs
+ * off the box (or the screen). */
 static void lcd_box(s32 x, s32 y, s32 w, s32 h, const char *text, u16 fg, u32 scale)
 {
-    s32 tw = (s32)(MBWB_LCD_FONT_WIDTH * scale) * (s32)strlen(text);
+    char buf[64];
+    size_t n = strlen(text);
+    while (scale > 1U && (s32)(MBWB_LCD_FONT_WIDTH * scale * n) > w) scale--;
+    const size_t fit = (size_t)(w / (s32)(MBWB_LCD_FONT_WIDTH * scale));
+    if (n > fit) n = fit;
+    if (n > sizeof buf - 1U) n = sizeof buf - 1U;
+    memcpy(buf, text, n);
+    buf[n] = '\0';
+    s32 tw = (s32)(MBWB_LCD_FONT_WIDTH * scale) * (s32)n;
     s32 th = (s32)(MBWB_LCD_FONT_HEIGHT * scale);
     MBWB_LCD_fillRect(x, y, w, h, LCD_BG);
-    MBWB_LCD_drawString(x + (w - tw) / 2, y + (h - th) / 2, text, fg, LCD_BG, scale);
+    MBWB_LCD_drawString(x + (w - tw) / 2, y + (h - th) / 2, buf, fg, LCD_BG, scale);
 }
 
 static void lcd_waiting(void)
@@ -702,36 +741,31 @@ static void read_mode(u32 index)
     u16 sw = MBWB_BIO_getSwitches() & SW_MODES;
 
     mode.sw         = sw;
-    mode.buffered   = (sw & SW_STREAM) == 0U;
+    mode.buffered   = true;             /* the fast settings, no switch any more */
+    mode.fifo_words = true;
+    mode.crc4       = true;
+    mode.down_fast  = true;
+    mode.hw_crc     = true;
+    mode.hw_down    = true;
     mode.lcd_fast   = (sw & SW_LCD_SLOW) == 0U;
-    mode.fifo_words = (sw & SW_FIFO_BYTES) == 0U;
-    mode.crc4       = (sw & SW_CRC_BYTES) == 0U;
-    mode.down_fast  = (sw & SW_DOWN_SLOW) == 0U;
     mode.caches     = (sw & SW_NO_CACHE) == 0U;
     mode.quad       = (sw & SW_SINGLE) == 0U;
-    mode.hw_crc     = (sw & SW_CRC_SW) == 0U;
-    mode.hw_down    = (sw & SW_DOWN_SW) == 0U;
     mode.soft_cnn   = (sw & SW_SOFT_CNN) != 0U;
+    mode.soft_jpeg  = (sw & SW_SOFT_JPEG) != 0U;
     MBWB_BIO_setLEDs(sw);
 
     if (lcd_ok) MBWB_LCD_setClockDivider(mode.lcd_fast ? LCD_CLKDIV : LCD_CLKDIV_SLOW);
     if (mode.caches && !caches_on) caches_enable();
     else if (!mode.caches && caches_on) caches_disable();
 
-    xil_printf("[img %lu] modes (SW9..0 = %c%c%c%c%c%c%c%c%c%c): %s CNN, %s, SPI %s, LCD %s MHz, "
-               "FIFO %s, CRC %s, downscale %s, caches %s\r\n", (unsigned long)index,
-               (sw & 0x200U) ? '1' : '0',
-               (sw & 0x100U) ? '1' : '0', (sw & 0x80U) ? '1' : '0', (sw & 0x40U) ? '1' : '0',
-               (sw & 0x20U) ? '1' : '0', (sw & 0x10U) ? '1' : '0', (sw & 0x08U) ? '1' : '0',
-               (sw & 0x04U) ? '1' : '0', (sw & 0x02U) ? '1' : '0', (sw & 0x01U) ? '1' : '0',
+    xil_printf("[img %lu] modes: %s CNN (SW0), SPI %s (SW1), %s JPEG (SW2), caches %s (SW3), "
+               "LCD %s MHz (SW14)\r\n",
+               (unsigned long)index,
                mode.soft_cnn ? "software" : "hardware",
-               mode.buffered ? "frame buffer" : "streaming",
                mode.quad ? "quad offered" : "single-line",
-               mode.lcd_fast ? "25" : "12.5",
-               mode.fifo_words ? "words" : "bytes",
-               mode.hw_crc ? "hardware" : mode.crc4 ? "software 4 bytes/step" : "software 1 byte/step",
-               mode.hw_down ? "hardware" : mode.down_fast ? "software fast" : "software per pixel",
-               mode.caches ? "on" : "off");
+               mode.soft_jpeg ? "software" : "hardware",
+               mode.caches ? "on" : "off",
+               mode.lcd_fast ? "50" : "25");
 }
 
 /* ---------------- software CNN (sw_cnn.c): the same network on the MicroBlaze ---------------- */
@@ -782,33 +816,6 @@ static void cnn_read_input(u8 *dst)
     }
 }
 
-/* Start-up check: the built-in test images against the hardware's scores. */
-static void sw_cnn_selftest(void)
-{
-    u32 bad = 0, total = 0;
-    xil_printf("SW CNN      %u layers, %u weight bytes; checking %u test images "
-               "(about a second each)...\r\n", (unsigned)SWCNN_LAYERS,
-               (unsigned)SWCNN_WEIGHT_BYTES, (unsigned)CNN_TEST_IMAGE_COUNT);
-    for (u32 f = 0; f < CNN_TEST_IMAGE_COUNT; f++) {
-        int8_t sc[4];
-        u32 counts;
-        u32 cls = sw_cnn_timed(cnn_test_images[f], sc, &counts);
-        bool same = true;
-        for (u32 i = 0; i < 4U; i++) same = same && (sc[i] == cnn_test_scores[f][i]);
-        bad += same ? 0U : 1U;
-        total += counts;
-        Str a;
-        s_reset(&a); s_ms10(&a, to_ms10(0U, counts));
-        xil_printf("            test %lu: %s, scores %d %d %d %d %s, %s ms\r\n", (unsigned long)f,
-                   class_names[cls & 3U], sc[0], sc[1], sc[2], sc[3],
-                   same ? "(= hardware)" : "(DIFFERENT from hardware)", a.buf);
-    }
-    Str a;
-    s_reset(&a); s_ms10(&a, to_ms10(0U, total / CNN_TEST_IMAGE_COUNT));
-    xil_printf("SW CNN      %s, %s ms per image average\r\n",
-               bad ? "MISMATCH with the hardware scores" : "bit-exact with the hardware", a.buf);
-    sw_cnn_profile();
-}
 
 /*
  * Wait for the CNN started at t_cnn, then show and send its result and hold
@@ -881,9 +888,18 @@ static void cnn_result(u32 index, u32 label, u32 t_start, u32 t_rx, u32 t_cnn,
     const char *verdict = (label >= 4U) ? "-" : (cls == label) ? "PASS" : "FAIL";
     u16 color = (label >= 4U) ? LCD_TEXT : (cls == label) ? LCD_GOOD : LCD_BAD;
 
-    /* "Classified as cat" / "in 523.4 ms" */
+    /* "Classified as cat" / "in 523.4 ms" (camera: "No animal detected"
+     * when even the best score is below CAM_NO_ANIMAL_SCORE) */
+    s32 best = scores[0];
+    for (u32 i = 1; i < 4U; i++) if (scores[i] > best) best = scores[i];
     Str l1, l2;
-    s_reset(&l1); s_str(&l1, "Classified as "); s_str(&l1, class_names[cls]);
+    s_reset(&l1);
+    if (cam_shot && best < CAM_NO_ANIMAL_SCORE) {
+        s_str(&l1, "No animal detected");
+        color = LCD_BUSY;
+    } else {
+        s_str(&l1, "Classified as "); s_str(&l1, class_names[cls]);
+    }
     s_reset(&l2); s_str(&l2, "in "); s_ms10(&l2, total10); s_str(&l2, " ms");
     if (mode.soft_cnn) s_str(&l2, " (SW)");
     lcd_bar(l1.buf, color, l2.buf);
@@ -1243,6 +1259,57 @@ static void jpeg_receipt(u32 index, u32 got, u32 crc)
     reply(s.buf);
 }
 
+/* SW2 up: the JPEG file in DDR2 for the software decoder (with its padding) */
+static u32 jpeg_file[JPEG_MAX_BYTES / 4U + 1U];
+
+/*
+ * Software path for a JPEG (SW2 up): the whole file comes in through the RX
+ * FIFO (the hardware decoder stays off), sw_jpeg_decode() turns it into the
+ * RGB565 frame, and the CNN input is downscaled from that frame in software
+ * (the hardware downscaler only takes the SPI stream).  On return the frame
+ * and the CNN input are ready, as after the hardware decoder.
+ */
+static void jpeg_classify(u32 index, u32 label, bool ok, u32 len, u32 got, u32 crc,
+                          u32 t_start, u32 t_rx);
+static bool receive_jpeg_soft(u32 index, u32 len, u32 *got)
+{
+    const u32 words = (len + 3U) / 4U;          /* the file + 0..3 padding bytes */
+    const u32 t0 = stopwatch_now();
+    bool ok = read_words_exact(jpeg_file, words, RD_WORDS, got);
+    MBWB_ESPSPI_setUserStatus(STATUS_READY | caps);
+    if (!ok) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+        MBWB_ESPSPI_flushRx();
+        return false;
+    }
+    const u32 t1 = stopwatch_now();
+    SwJpegTimes jt;
+    const int rc = sw_jpeg_decode((const u8 *)jpeg_file, len, frame, IMG_W, IMG_H, stopwatch_now, &jt);
+    const u32 t2 = stopwatch_now();
+    if (rc != SWJPEG_OK) {
+        xil_printf("[img %lu] software JPEG decoder: %s\r\n", (unsigned long)index, sw_jpeg_error(rc));
+        return false;
+    }
+    if (cnn_ok) {
+        for (u32 row = 0; row < IMG_H; row++) {
+            const u32 phase = row % AREA_GROUP;
+            downscale_row(row, 16U, &frame[row * IMG_W], true);
+            if (phase == 2U || phase == 4U) cnn_load_row(2U * (row / AREA_GROUP) + (phase == 4U));
+        }
+    }
+    const u32 t3 = stopwatch_now();
+    Str a, b, c, d, e, f;
+    s_reset(&a); s_ms10(&a, to_ms10(t0, t1));
+    s_reset(&b); s_ms10(&b, to_ms10(t1, t2));
+    s_reset(&c); s_ms10(&c, to_ms10(0U, jt.entropy));
+    s_reset(&d); s_ms10(&d, to_ms10(0U, jt.idct));
+    s_reset(&e); s_ms10(&e, to_ms10(0U, jt.color));
+    s_reset(&f); s_ms10(&f, to_ms10(t2, t3));
+    xil_printf("[img %lu] software JPEG: transfer %s ms, decode %s ms (Huffman %s + IDCT %s + colour %s), "
+               "CNN downscale %s ms\r\n", (unsigned long)index, a.buf, b.buf, c.buf, d.buf, e.buf, f.buf);
+    return true;
+}
+
 static void receive_jpeg(u32 index, u32 label)
 {
     u32 got = 0U;
@@ -1263,6 +1330,16 @@ static void receive_jpeg(u32 index, u32 label)
     MBWB_ESPSPI_setUserStatus(STATUS_READY | STATUS_IMAGE | caps | (mode.quad ? STATUS_QUAD : 0U));
     const u32 len = jpeg_header(&got);
     ok = len != 0U;
+    if (mode.soft_jpeg) {                           /* SW2 up: decode on the MicroBlaze */
+        if (ok) ok = receive_jpeg_soft(index, len, &got);
+        else    MBWB_ESPSPI_setUserStatus(STATUS_READY | caps);
+        if (!ok) MBWB_ESPSPI_flushRx();
+        const u32 crc = MBWB_ESPSPI_getCrc();
+        const u32 t_rx = stopwatch_now();
+        jpeg_receipt(index, ok ? got : 0U, ok ? crc : 0U);
+        jpeg_classify(index, label, ok, len, got, crc, t_start, t_rx);
+        return;
+    }
     const bool draw = lcd_ok && !mode.buffered;
     if (draw) {
         MBWB_LCD_setWindow((u32)LCD_IMG_X, (u32)LCD_IMG_Y,
@@ -1288,13 +1365,19 @@ static void receive_jpeg(u32 index, u32 label)
     }
     const u32 crc = jpeg_finish(len, &ok, &got);
     const u32 t_rx = stopwatch_now();
+    jpeg_receipt(index, ok ? got : 0U, ok ? crc : 0U);
+    jpeg_classify(index, label, ok, len, got, crc, t_start, t_rx);
+}
+
+/* After either JPEG path: frame and CNN input are ready (if ok). */
+static void jpeg_classify(u32 index, u32 label, bool ok, u32 len, u32 got, u32 crc,
+                          u32 t_start, u32 t_rx)
+{
     u32 errors = MBWB_ESPSPI_getErrors();
     if (errors != 0U) {
         ok = false;
         MBWB_ESPSPI_clearErrors(errors);
     }
-
-    jpeg_receipt(index, ok ? got : 0U, ok ? crc : 0U);
 
     /* ---- START the CNN at once: the downscaler has loaded its input ---- */
     const bool classify = ok && cnn_ok;
@@ -1336,7 +1419,6 @@ static CamState   cam_state = CAM_OFF;
 static bool       cam_periph_ok;        /* wb_camera is in the bitstream */
 static bool       cam_sensor_ok;        /* the OV5640 answered and is set up */
 static bool       cam_tp;               /* test bars instead of the sensor */
-static bool       cam_lcd_slow;         /* SW2 up when the live view started */
 static bool       cam_refused;          /* SW15 up but no camera peripheral: said so once */
 static u32        cam_zoom = CAM_ZOOM_DEFAULT;
 static u32        cam_shots;
@@ -1344,6 +1426,31 @@ static TickType_t cam_t_result;         /* when the last result went up */
 static TickType_t cam_t_info;           /* console report due (0 = none) */
 static u8         btn_prev, cam_pending_buttons;
 static TickType_t btn_t_last;
+
+/* Live-view frame rate (lcd_speedup step 1: measure before redesigning).
+ * The display task counts the frames it draws and times each draw; once a
+ * second it shows the rate in the top band.  cam_preview() times each
+ * capture (camera FIFO -> DDR2).  cam_print_info() prints the last window. */
+static volatile bool cam_fps_on;        /* live view showing: count + show */
+static volatile bool cam_fps_reset;     /* start a new window (set by cam_go_live) */
+static volatile u32  cam_cap_ok, cam_cap_bad, cam_cap_clocks;  /* by cam_preview() */
+static u32 cam_fps10, cam_draw_ms10, cam_cap_ms10;             /* last window */
+static u32 cam_win_drawn, cam_win_captured, cam_win_bad;
+/* SW14: live view path.  Down (default): the hardware path, camera -> LCD
+ * FIFO with no CPU (MBWB_CAM_liveStart); its rate comes from the peripheral's
+ * LCD frame counter and shows on the 7-segment display (the LCD belongs to
+ * the camera while live).  Up: the CPU path (cam_preview + display task). */
+static bool cam_cpu_view;
+static bool cam_hw_reset;               /* start a new hardware-path window */
+static u32  cam_win_cut, cam_win_skipped;
+/* Live classification (see cls_band() and the comment above it) */
+static bool       cls_armed;            /* hardware path: a DS capture is armed */
+static TickType_t cls_t_arm, cls_t_draw, cls_win_t;
+static s32        cls_scores[4];        /* last result */
+static int        cls_verdict = -2;     /* last result: -2 none yet, -1 no animal, 0..3 */
+static int        cls_shown = -2;       /* verdict on the LCD */
+static s32        cls_shown_scores[4];
+static u32        cls_results, cls_fails, cls_cnn10, cls_rate10, cls_win_n;
 
 /* Buttons that went down since the last call (one per BTN_LOCKOUT_MS). */
 static u8 buttons_pressed(void)
@@ -1357,7 +1464,12 @@ static u8 buttons_pressed(void)
     return p;
 }
 
-static u32 cam_line_us(void)   { return cam_lcd_slow ? CAM_LINE_US_SLOW : CAM_LINE_US; }
+static bool cam_lcd_slow;               /* SW14 up when the live view started */
+static u32 cam_line_us(void) { return cam_lcd_slow ? CAM_LINE_US_SLOW : CAM_LINE_US; }
+static u8  cam_lcd_div(void) { return cam_lcd_slow ? CAM_LCD_CLKDIV_SLOW : CAM_LCD_CLKDIV; }
+static const char *cam_lcd_mhz(void) { return cam_lcd_slow ? "25" : "50"; }
+/* SW14 moved since cam_apply_speed() */
+static bool cam_speed_moved(void) { return ((MBWB_BIO_getSwitches() & SW_LCD_SLOW) != 0U) != cam_lcd_slow; }
 static u32 cam_max_zoom(void)  { return MBWB_CAM_ov5640MaxZoom(cam_line_us()); }
 
 /* Console: what the peripheral measures (bring-up: is the camera's timing right?) */
@@ -1372,13 +1484,34 @@ static void cam_print_info(void)
     s_reset(&d); s_ms10(&d, i.href_clocks / 10U);                         /* us */
     xil_printf("[camera] %s, zoom %lu (%lu sensor px), LCD %s MHz\r\n",
                cam_tp ? "test bars (no camera)" : "OV5640", (unsigned long)cam_zoom,
-               (unsigned long)MBWB_CAM_ov5640ZoomSide(cam_zoom), cam_lcd_slow ? "25" : "50");
+               (unsigned long)MBWB_CAM_ov5640ZoomSide(cam_zoom), cam_lcd_mhz());
     xil_printf("         PCLK %lu kHz, frame %s ms (%s fps), line %s us (HREF %s us), last frame %lux%lu\r\n",
                (unsigned long)i.pclk_khz, a.buf, b.buf, c.buf, d.buf,
                (unsigned long)i.last_w, (unsigned long)i.last_h);
     xil_printf("         frames %lu, to the LCD %lu, cut short %lu, skipped %lu, status 0x%06lx, CTRL 0x%03lx\r\n",
                (unsigned long)i.frames, (unsigned long)i.lcd_frames, (unsigned long)i.lcd_cut,
                (unsigned long)i.lcd_skipped, (unsigned long)i.status, (unsigned long)MBWB_CAM_getCtrl());
+    s_reset(&a); s_ms10(&a, cam_fps10);
+    s_reset(&b); s_ms10(&b, cam_draw_ms10);
+    s_reset(&c); s_ms10(&c, cam_cap_ms10);
+    if (cam_cpu_view)
+        xil_printf("         live view (CPU path) %s fps: LCD draw %s ms/frame, capture %s ms/frame; "
+                   "last 1 s: %lu captured, %lu drawn, %lu failed\r\n",
+                   a.buf, b.buf, c.buf, (unsigned long)cam_win_captured,
+                   (unsigned long)cam_win_drawn, (unsigned long)cam_win_bad);
+    else
+        xil_printf("         live view (hardware path, LCD %s MHz) %s fps; last 1 s: %lu frames to the LCD, "
+                   "%lu cut short, %lu skipped\r\n", cam_lcd_mhz(), a.buf, (unsigned long)cam_win_drawn,
+                   (unsigned long)cam_win_cut, (unsigned long)cam_win_skipped);
+    if (cnn_ok && cam_state == CAM_LIVE) {
+        s_reset(&a); s_ms10(&a, cls_rate10);
+        xil_printf("         live CNN: %s results/s, %lu results, %lu failed frames, last %s "
+                   "(scores %ld %ld %ld %ld; no animal below %d)\r\n", a.buf,
+                   (unsigned long)cls_results, (unsigned long)cls_fails,
+                   cls_verdict == -2 ? "-" : cls_verdict < 0 ? "no animal" : class_names[cls_verdict],
+                   (long)cls_scores[0], (long)cls_scores[1], (long)cls_scores[2], (long)cls_scores[3],
+                   (int)CAM_NO_ANIMAL_SCORE);
+    }
     if (i.pclk_khz == 0U)
         xil_printf("         no PCLK: check the JA/JB wiring and the camera's power\r\n");
     else if (i.last_w != MBWB_CAM_IMG_W || i.last_h != MBWB_CAM_IMG_H)
@@ -1414,14 +1547,16 @@ static void cam_help(void)
     lcd_box(0, LCD_BOTTOM_Y + 20, LCD_W, 18, cam_tp ? "(no zoom with the test bars)"
                                                     : "BTNL / BTNR  zoom out / in", LCD_TEXT, 1U);
     lcd_box(0, LCD_BOTTOM_Y + 38, LCD_W, 18, "BTND  camera info on the console", LCD_DIM, 1U);
-    lcd_box(0, LCD_BOTTOM_Y + 56, LCD_W, 18, "SW15 down: Wi-Fi images", LCD_DIM, 1U);
+    lcd_box(0, LCD_BOTTOM_Y + 56, LCD_W, 18, cam_lcd_slow ? "SW14 down: LCD 50 MHz  SW15 down: Wi-Fi"
+                                                          : "SW14 up: LCD 25 MHz  SW15 down: Wi-Fi",
+            LCD_DIM, 1U);
 }
 
-/* LCD clock and camera line timing for SW2 (the live view must be off). */
+/* LCD clock and camera line timing (the live view must be off). */
 static void cam_apply_speed(void)
 {
     cam_lcd_slow = (MBWB_BIO_getSwitches() & SW_LCD_SLOW) != 0U;
-    if (lcd_ok) MBWB_LCD_setClockDivider(cam_lcd_slow ? CAM_LCD_CLKDIV_SLOW : CAM_LCD_CLKDIV);
+    if (lcd_ok) MBWB_LCD_setClockDivider(cam_lcd_div());
     if (cam_tp) {
         MBWB_CAM_testPattern(true, CAM_TP_PCLKDIV, cam_lcd_slow ? CAM_TP_HBLANK_SLOW : CAM_TP_HBLANK,
                              CAM_TP_VBLANK);
@@ -1432,6 +1567,73 @@ static void cam_apply_speed(void)
     }
 }
 
+/* Live view: count and time this frame's draw; once a second show the rate
+ * in the top band's left half (under "CAMERA").  Runs in the display task
+ * before the frame is released, so video_display_wait() also waits for this
+ * text and nothing else draws on the LCD meanwhile. */
+static void cam_fps_frame(u32 t0, u32 t1)
+{
+    static bool started;
+    static u32  win_t, frames, draw_clocks, cap0, bad0;
+
+    if (cam_fps_reset) {
+        cam_fps_reset = false;
+        started = false;
+    }
+    if (started) {
+        frames++;
+        draw_clocks += t1 - t0;
+    }
+    if (started && (t1 - win_t) < SW_HZ) return;    /* a 1 s window */
+
+    if (started) {                          /* window complete: publish it */
+        const u32 captured = cam_cap_ok - cap0;
+        cam_fps10        = (u32)(((u64)SW_HZ * 10U * frames) / (t1 - win_t));
+        cam_draw_ms10    = to_ms10(0U, draw_clocks / frames);
+        cam_cap_ms10     = captured ? to_ms10(0U, cam_cap_clocks / captured) : 0U;
+        cam_win_drawn    = frames;
+        cam_win_captured = captured;
+        cam_win_bad      = cam_cap_bad - bad0;
+    }
+    /* the next window starts at the end of this frame */
+    started = true;
+    win_t = t1; frames = 0U; draw_clocks = 0U;
+    cap0 = cam_cap_ok; bad0 = cam_cap_bad; cam_cap_clocks = 0U;
+    if (cam_win_drawn == 0U) return;        /* nothing measured yet */
+
+    sseg_ms10(MBWB_SSEG_HI, cam_fps10);     /* fps, as for the hardware path */
+    if (lcd_ok) {
+        Str s;
+        s_reset(&s); s_ms10(&s, cam_fps10); s_str(&s, " fps");
+        lcd_box(0, 26, LCD_W / 2, 30, s.buf, LCD_TEXT, 2U);
+        s_reset(&s); s_str(&s, "draw "); s_ms10(&s, cam_draw_ms10); s_str(&s, " ms");
+        lcd_box(0, 56, LCD_W / 2, 20, s.buf, LCD_DIM, 1U);
+    }
+}
+
+/* Hardware path: once a second, the frames the peripheral sent to the LCD
+ * (16-bit counters) over the stopwatch time -> fps on the 7-segment display
+ * (left four digits) and for cam_print_info().  Main task, no LCD access. */
+static void cam_hw_fps_step(void)
+{
+    static u32 win_t, lcd0, cut0, skip0;
+    const u32 now = stopwatch_now();
+    MBWB_CAM_Info i;
+
+    if (!cam_hw_reset && (now - win_t) < SW_HZ) return;
+    MBWB_CAM_getInfo(&i);
+    if (!cam_hw_reset) {
+        const u32 frames = (i.lcd_frames - lcd0) & 0xFFFFU;
+        cam_fps10       = (u32)(((u64)SW_HZ * 10U * frames) / (now - win_t));
+        cam_win_drawn   = frames;
+        cam_win_cut     = (i.lcd_cut - cut0) & 0xFFFFU;
+        cam_win_skipped = (i.lcd_skipped - skip0) & 0xFFFFU;
+        sseg_ms10(MBWB_SSEG_HI, cam_fps10);
+    }
+    cam_hw_reset = false;
+    win_t = now; lcd0 = i.lcd_frames; cut0 = i.lcd_cut; skip0 = i.lcd_skipped;
+}
+
 /* Both live sources use a one-frame display queue and two RGB565 buffers. */
 static void cam_display_task(void *unused)
 {
@@ -1439,8 +1641,195 @@ static void cam_display_task(void *unused)
     for (;;) {
         DisplayFrame job;
         xQueueReceive(video_display.pending, &job, portMAX_DELAY);
+        const u32 t0 = stopwatch_now();
         video_display_draw(&job, LCD_IMG_X, LCD_IMG_Y, IMG_W, IMG_H);
+        if (cam_fps_on) cam_fps_frame(t0, stopwatch_now());
         video_display_release(&video_display, job.pixels);
+    }
+}
+
+/*
+ * Live classification.  While the live view runs, the hardware CNN classifies
+ * the camera frames continuously.  A capture to the downscaler only (DS sink,
+ * no LCD) leaves the live view running, so the same frame goes to the LCD and
+ * becomes the CNN input; the CNN starts when the frame is in and is done
+ * 0.8 ms later, then the next frame is armed.  The result goes in the bottom
+ * band: the class, or "No animal detected" when the best score is below
+ * CAM_NO_ANIMAL_SCORE.  The hardware path must pause the live view to draw
+ * (the camera owns the LCD FIFO), so the band is redrawn only when the
+ * verdict changes, or at most every CAM_CLS_DRAW_MS for new scores; a redraw
+ * costs about one skipped frame.  Always the hardware CNN (SW0 is ignored
+ * here: the software CNN takes far longer than a frame).
+ */
+
+static void cls_band(void)
+{
+    Str s;
+    if (!lcd_ok) return;
+    /* 80 px band, 40 characters per line at scale 1:
+     *   +0..31   verdict (scale 2)
+     *   +32..47  the four scores
+     *   +48..63  CNN time and results per second
+     *   +64..79  buttons */
+    if (!cnn_ok) {
+        lcd_box(0, LCD_BOTTOM_Y, LCD_W, 32, "no CNN in this bitstream", LCD_BAD, 1U);
+        return;
+    }
+    if (cls_verdict == -2)
+        lcd_box(0, LCD_BOTTOM_Y, LCD_W, 32, "classifying...", LCD_BUSY, 2U);
+    else if (cls_verdict < 0)
+        lcd_box(0, LCD_BOTTOM_Y, LCD_W, 32, "No animal detected", LCD_BUSY, 2U);
+    else
+        lcd_box(0, LCD_BOTTOM_Y, LCD_W, 32, class_names[cls_verdict], LCD_GOOD, 2U);
+    s_reset(&s);
+    if (cls_verdict != -2) {
+        for (u32 i = 0; i < 4U; i++) {
+            if (i) s_str(&s, " ");
+            s_str(&s, class_names[i]); s_str(&s, " "); s_int(&s, cls_scores[i]);
+        }
+    }
+    lcd_box(0, LCD_BOTTOM_Y + 32, LCD_W, 16, s.buf, LCD_TEXT, 1U);
+    s_reset(&s);
+    if (cls_verdict != -2) {
+        s_str(&s, "CNN "); s_ms10(&s, cls_cnn10); s_str(&s, " ms   ");
+        s_ms10(&s, cls_rate10); s_str(&s, " results/s");
+    }
+    lcd_box(0, LCD_BOTTOM_Y + 48, LCD_W, 16, s.buf, LCD_DIM, 1U);
+    lcd_box(0, LCD_BOTTOM_Y + 64, LCD_W, 16,
+            cam_tp ? "BTNC freeze  BTND info" : "BTNC freeze  BTNL/R zoom  BTND info", LCD_DIM, 1U);
+    cls_shown = cls_verdict;
+    for (u32 i = 0; i < 4U; i++) cls_shown_scores[i] = cls_scores[i];
+    cls_t_draw = xTaskGetTickCount();
+}
+
+/* Redraw the band if the verdict changed (or the scores, rate-limited). */
+static void cls_show(void)
+{
+    bool scores_moved = false;
+    for (u32 i = 0; i < 4U; i++) scores_moved = scores_moved || (cls_scores[i] != cls_shown_scores[i]);
+    if (cls_verdict == cls_shown &&
+        (!scores_moved || (xTaskGetTickCount() - cls_t_draw) < pdMS_TO_TICKS(CAM_CLS_DRAW_MS)))
+        return;
+    if (cls_verdict != cls_shown) {
+        if (cls_verdict < 0)
+            xil_printf("[live] no animal detected (scores %ld %ld %ld %ld)\r\n", (long)cls_scores[0],
+                       (long)cls_scores[1], (long)cls_scores[2], (long)cls_scores[3]);
+        else
+            xil_printf("[live] %s (scores %ld %ld %ld %ld)\r\n", class_names[cls_verdict],
+                       (long)cls_scores[0], (long)cls_scores[1], (long)cls_scores[2], (long)cls_scores[3]);
+    }
+    if (!lcd_ok) return;
+    if (cam_cpu_view) {
+        video_display_wait(&video_display);     /* the display task is idle */
+        cls_band();
+    } else {
+        MBWB_CAM_liveStop();                    /* waits for the end of the frame */
+        cls_band();
+        MBWB_CAM_liveStart((u32)LCD_IMG_X, (u32)LCD_IMG_Y);
+    }
+}
+
+/* Ready the downscaler for a camera frame (before arming the capture). */
+static void cls_prepare(void)
+{
+    MBWB_CNN_Write(CNN_COMMAND, 2U);            /* ABORT: clear a partial load */
+    MBWB_ESPSPI_downscaleStart(true, false);    /* row 0, RGB565 */
+}
+
+/* A DS capture ended with Status: check the CNN input, classify, show. */
+static void cls_frame_done(u32 status)
+{
+    u32 ds = 0U;
+    bool ok = (status & MBWB_CAM_STATUS_SIZE_ERR_MASK) == 0U;
+    /* the downscaler's last words leave its pipeline a few clocks later */
+    for (int i = 0; i < 100 && ok; i++) {
+        ds = MBWB_ESPSPI_getDownscaleCount();
+        if (ds >= CNN_INPUT_BYTES / 4U) break;
+    }
+    MBWB_ESPSPI_downscaleStart(false, false);
+    if (!ok || ds != CNN_INPUT_BYTES / 4U) {
+        cls_fails++;
+        return;
+    }
+
+    MBWB_CNN_Write(CNN_IRQ_STATUS, 3U);
+    (void)ulTaskNotifyTake(pdTRUE, 0);
+    irq_causes = 0U;
+    MBWB_CNN_Write(CNN_IRQ_ENABLE, 3U);
+    const u32 t_cnn = stopwatch_now();
+    MBWB_CNN_Write(CNN_COMMAND, 1U);            /* START */
+    const bool done = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100U)) != 0U;
+    MBWB_CNN_Write(CNN_IRQ_ENABLE, 0U);
+    if (!done || (irq_causes & 2U) != 0U) {
+        cls_fails++;
+        xil_printf("[live] CNN %s (status 0x%08x, error 0x%08x)\r\n", done ? "error" : "timed out",
+                   (unsigned)MBWB_CNN_Read(CNN_STATUS), (unsigned)MBWB_CNN_Read(CNN_ERROR));
+        return;
+    }
+    cls_cnn10 = to_ms10(t_cnn, t_irq);
+    const u32 cls = MBWB_CNN_Read(CNN_CLASS) & 3U;
+    s32 best = -0x7FFFFFFF;
+    for (u32 i = 0; i < 4U; i++) {
+        cls_scores[i] = (s32)MBWB_CNN_Read(CNN_LOGITS + i * 4U);
+        if (cls_scores[i] > best) best = cls_scores[i];
+    }
+    cls_verdict = (best < CAM_NO_ANIMAL_SCORE) ? -1 : (int)cls;
+    cls_results++;
+
+    /* results per second over ~1 s windows */
+    const TickType_t now = xTaskGetTickCount();
+    cls_win_n++;
+    if ((now - cls_win_t) >= pdMS_TO_TICKS(1000U)) {
+        const u32 ms = (u32)((now - cls_win_t) * portTICK_PERIOD_MS);
+        cls_rate10 = (cls_win_n * 10000U + ms / 2U) / (ms ? ms : 1U);
+        cls_win_t = now;
+        cls_win_n = 0U;
+    }
+    cls_show();
+}
+
+/* Disarm (hardware path): let a capture already in its frame finish, so the
+ * downscaler is not restarted under it. */
+static void cls_stop(void)
+{
+    if (!cls_armed) return;
+    cls_armed = false;
+    MBWB_CAM_captureCancel();
+    for (int i = 0; i < 200; i++) {
+        if ((MBWB_CAM_getStatus() & MBWB_CAM_STATUS_CAP_BUSY_MASK) == 0U) break;
+        usleep(500);
+    }
+    MBWB_ESPSPI_downscaleStart(false, false);
+}
+
+/* Restart the result display (entering the live view). */
+static void cls_reset(void)
+{
+    cls_verdict = -2;
+    cls_shown   = -2;
+    cls_rate10  = 0U;
+    cls_win_n   = 0U;
+    cls_win_t   = xTaskGetTickCount();
+}
+
+/* Hardware path, every main-loop pass: arm a DS capture, or finish one. */
+static void cls_step(void)
+{
+    if (!cnn_ok || cam_cpu_view) return;        /* CPU path: cam_preview() does it */
+    if (!cls_armed) {
+        cls_prepare();
+        MBWB_CAM_capture(MBWB_CAM_CAPTURE_DS_MASK);
+        cls_t_arm = xTaskGetTickCount();
+        cls_armed = true;
+        return;
+    }
+    const u32 status = MBWB_CAM_getStatus();
+    if ((status & MBWB_CAM_STATUS_CAP_DONE_MASK) != 0U) {
+        cls_armed = false;
+        cls_frame_done(status);
+    } else if ((xTaskGetTickCount() - cls_t_arm) >= pdMS_TO_TICKS(CAM_CAPTURE_MS)) {
+        cls_stop();                             /* no frame: try again */
+        cls_fails++;
     }
 }
 
@@ -1454,10 +1843,13 @@ static void cam_preview(void)
     while (MBWB_CAM_readPixels(words, IMG_W / 2U) != 0U) { }
     u16 *pixels = video_display_acquire(&video_display, true);
     const TickType_t start = xTaskGetTickCount();
+    const u32 t0 = stopwatch_now();         /* frame rate: wait + transfer */
     const u32 errors = MBWB_CAM_STATUS_SIZE_ERR_MASK | MBWB_CAM_STATUS_FIFO_OVF_MASK;
     u32 count = 0U;
     u32 status;
-    MBWB_CAM_capture(MBWB_CAM_CAPTURE_FIFO_MASK);
+    /* the same frame also goes to the CNN (live classification) */
+    if (cnn_ok) cls_prepare();
+    MBWB_CAM_capture(MBWB_CAM_CAPTURE_FIFO_MASK | (cnn_ok ? MBWB_CAM_CAPTURE_DS_MASK : 0U));
     do {
         const u32 n = MBWB_CAM_readPixels(words, IMG_W / 2U);
         for (u32 i = 0; i < n && count < IMG_W * IMG_H; i++) {
@@ -1474,22 +1866,203 @@ static void cam_preview(void)
 
     if ((status & (MBWB_CAM_STATUS_CAP_DONE_MASK | errors)) == MBWB_CAM_STATUS_CAP_DONE_MASK &&
         count == IMG_W * IMG_H && MBWB_CAM_pixelLevel() == 0U) {
-        const DisplayFrame job = { pixels, 0U, cam_lcd_slow ? CAM_LCD_CLKDIV_SLOW : CAM_LCD_CLKDIV };
+        cam_cap_clocks += stopwatch_now() - t0;
+        cam_cap_ok++;
+        const DisplayFrame job = { pixels, 0U, cam_lcd_div() };
         video_display_submit(&video_display, &job);
     } else {
+        cam_cap_bad++;
         video_display_release(&video_display, pixels);
     }
+    if (cnn_ok) {
+        if ((status & MBWB_CAM_STATUS_CAP_DONE_MASK) != 0U) cls_frame_done(status);
+        else MBWB_ESPSPI_downscaleStart(false, false);
+    }
 }
+
+static bool cam_lost;                   /* live-view watchdog, see cam_health_step() */
+static void cam_health_restart(u32 delay_ms);
 
 /* Redraw the camera panels after any queued preview frame finishes. */
 static void cam_go_live(void)
 {
     video_display_wait(&video_display);
-    if (((MBWB_BIO_getSwitches() & SW_LCD_SLOW) != 0U) != cam_lcd_slow) cam_apply_speed();
-    cam_top("CAMERA", "LIVE");
-    cam_help();
+    cls_stop();                             /* hardware path: disarm the CNN frame */
+    MBWB_CAM_liveStop();                    /* the LCD is ours until liveStart */
+    if (cam_speed_moved()) cam_apply_speed();
+    cam_cpu_view = CAM_CPU_VIEW;
+    cam_top(cam_cpu_view ? "CAMERA (CPU path)" : "CAMERA (hw path)", "LIVE");
+    cls_reset();
+    if (cnn_ok) {
+        if (lcd_ok) MBWB_LCD_fillRect(0, LCD_BOTTOM_Y, LCD_W, LCD_PANEL_H, LCD_BG);
+        cls_band();                         /* "classifying..." */
+    } else {
+        cam_help();
+    }
     MBWB_BIO_setLEDs((u16)((MBWB_BIO_getSwitches() & SW_MODES) | SW_CAMERA));
+    stopwatch_init();
+    cam_win_drawn = 0U;                     /* display task idle: safe to clear */
+    cam_fps10     = 0U;
+    cam_fps_reset = true;
+    cam_hw_reset  = true;
+    cam_fps_on    = cam_cpu_view;
+    sseg_blank(MBWB_SSEG_HI);
+    if (!cam_cpu_view && lcd_ok) MBWB_CAM_liveStart((u32)LCD_IMG_X, (u32)LCD_IMG_Y);
+    cam_lost = false;
+    cam_health_restart(1500U);              /* the first frames after a change */
     cam_state = CAM_LIVE;
+}
+
+/*
+ * Reset the OV5640 (RESETB low 5 ms with XCLK running), set it up from
+ * scratch for the current zoom and line time, and check that 320x320 frames
+ * arrive.  Sets cam_sensor_ok.  Used on entering camera mode and by the
+ * live-view recovery.  Takes ~0.2-1 s.
+ */
+static bool cam_sensor_setup(void)
+{
+    MBWB_CAM_Ov5640Config cfg;
+    u16 id = 0U;
+
+    cam_sensor_ok = false;
+    MBWB_CAM_ov5640Defaults(&cfg);
+    cfg.line_us = cam_line_us();
+    if (cam_zoom > MBWB_CAM_ov5640MaxZoom(cfg.line_us)) cam_zoom = MBWB_CAM_ov5640MaxZoom(cfg.line_us);
+    cfg.zoom   = cam_zoom;
+    cfg.flip   = CAM_FLIP;
+    cfg.mirror = CAM_MIRROR;
+    MBWB_CAM_testPattern(false, CAM_TP_PCLKDIV, CAM_TP_HBLANK, CAM_TP_VBLANK);
+    MBWB_CAM_ov5640PowerUp();
+    if (MBWB_CAM_ov5640ReadId(&id) != XST_SUCCESS) {
+        xil_printf("Camera      no OV5640 on the SCCB bus (chip ID 0x%04x)\r\n", (unsigned)id);
+        return false;
+    }
+    u32 t0 = stopwatch_now();
+    int st = MBWB_CAM_ov5640Init(&cfg);
+    Str a;
+    s_reset(&a); s_ms10(&a, to_ms10(t0, stopwatch_now()));
+    xil_printf("Camera      OV5640 (chip ID 0x%04x) set up in %s ms%s\r\n", (unsigned)id, a.buf,
+               (st == XST_SUCCESS) ? "" : " - some register writes were not acknowledged");
+    if (MBWB_CAM_detectPolarity() != XST_SUCCESS) {
+        xil_printf("Camera      no 320x320 frames from the OV5640\r\n");
+        cam_print_info();
+        (void)MBWB_CAM_ov5640Stream(false);
+        return false;
+    }
+    xil_printf("Camera      320x320 frames arriving (HREF %s, VSYNC %s edge)\r\n",
+               (MBWB_CAM_getCtrl() & MBWB_CAM_CTRL_HREF_POL_MASK) ? "active low" : "active high",
+               (MBWB_CAM_getCtrl() & MBWB_CAM_CTRL_VSYNC_POL_MASK) ? "falling" : "rising");
+    cam_sensor_ok = true;
+    return true;
+}
+
+/*
+ * Live-view watchdog (camera only, not the test bars).  Once a second: PCLK
+ * running, the last frame 320x320 and >= CAM_HEALTH_MIN_FRAMES new frames,
+ * and on the hardware path >= CAM_HEALTH_MIN_FRAMES of them on the LCD (the
+ * camera can be fine while the LCD shows a frozen picture: then the live
+ * view is restarted once; a second stall in a row resets the sensor).
+ * Two bad seconds in a row (a power dip or a RESET/PWDN glitch resets the
+ * sensor to its defaults; a loose wire garbles the sync) -> cam_recover():
+ * reset the sensor and set it up again.  If that fails, retry every
+ * CAM_RETRY_MS until it works or SW15 goes down.
+ */
+#define CAM_HEALTH_MIN_FRAMES 5U
+#define CAM_RETRY_MS          3000U
+
+static TickType_t cam_health_t;         /* next check */
+static bool       cam_health_first;     /* the next check only takes the frame count */
+static u32        cam_health_frames, cam_health_lcd, cam_health_bad, cam_recoveries;
+static bool       cam_lcd_restarted;    /* the last LCD stall restarted the live view */
+
+static void cam_health_restart(u32 delay_ms)
+{
+    cam_health_t     = xTaskGetTickCount() + pdMS_TO_TICKS(delay_ms);
+    cam_health_first = true;
+    cam_health_bad   = 0U;
+}
+
+static void cam_recover(const char *why)
+{
+    video_display_wait(&video_display);
+    cam_fps_on = false;
+    cls_stop();
+    MBWB_CAM_captureCancel();
+    MBWB_CAM_liveStop();
+    cam_recoveries++;
+    xil_printf("[camera] %s: resetting and setting up the OV5640 again (recovery %lu)\r\n",
+               why, (unsigned long)cam_recoveries);
+    if (!cam_lost) cam_print_info();        /* what it looked like (once per loss) */
+    if (lcd_ok) {
+        MBWB_LCD_fillRect(LCD_IMG_X, LCD_IMG_Y, (s32)IMG_W, (s32)IMG_H, LCD_BG);
+        lcd_box(0, LCD_IMG_Y + 120, LCD_W, 40, "Resetting camera", LCD_BUSY, 2U);
+        lcd_box(0, LCD_IMG_Y + 160, LCD_W, 20, why, LCD_DIM, 1U);
+    }
+    (void)MBWB_CAM_ov5640Stream(false);
+    if (cam_sensor_setup()) {
+        cam_lost = false;
+        cam_apply_speed();
+        cam_go_live();
+        xil_printf("[camera] recovered: live again\r\n");
+        return;
+    }
+    cam_lost = true;
+    xil_printf("[camera] still no good frames: retrying in %lu s (check the JA/JB wires and 3.3V)\r\n",
+               (unsigned long)(CAM_RETRY_MS / 1000U));
+    if (lcd_ok) lcd_box(0, LCD_IMG_Y + 120, LCD_W, 40, "Camera lost: retrying", LCD_BAD, 2U);
+    cam_health_restart(CAM_RETRY_MS);
+    cam_health_first = false;               /* retry straight after the wait */
+    cam_health_bad   = 1U;
+}
+
+static void cam_health_step(void)
+{
+    MBWB_CAM_Info i;
+    Str s;
+
+    if (cam_tp || (s32)(xTaskGetTickCount() - cam_health_t) < 0) return;
+    cam_health_t = xTaskGetTickCount() + pdMS_TO_TICKS(1000U);
+    MBWB_CAM_getInfo(&i);
+    const u32 frames = (i.frames - cam_health_frames) & 0xFFFFU;
+    const u32 lcd    = (i.lcd_frames - cam_health_lcd) & 0xFFFFU;
+    cam_health_frames = i.frames;
+    cam_health_lcd    = i.lcd_frames;
+    if (cam_health_first) {
+        cam_health_first = false;
+        return;
+    }
+
+    s_reset(&s);
+    if (i.pclk_khz == 0U)                    s_str(&s, "no PCLK");
+    else if (i.last_w != MBWB_CAM_IMG_W || i.last_h != MBWB_CAM_IMG_H) {
+        s_str(&s, "frames ");  s_uint(&s, i.last_w); s_str(&s, "x"); s_uint(&s, i.last_h);
+    }
+    else if (frames < CAM_HEALTH_MIN_FRAMES) {
+        s_uint(&s, frames); s_str(&s, " frames in 1 s");
+    }
+    else if (!cam_cpu_view && lcd_ok && !cam_lost && lcd < CAM_HEALTH_MIN_FRAMES) {
+        /* the camera is fine, but its frames are not reaching the LCD */
+        xil_printf("[camera] %lu camera frames but %lu on the LCD in 1 s (cut %lu, skipped %lu, "
+                   "live %u, LCD FIFO %lu)\r\n", (unsigned long)frames, (unsigned long)lcd,
+                   (unsigned long)i.lcd_cut, (unsigned long)i.lcd_skipped,
+                   MBWB_CAM_liveIsOn() ? 1U : 0U,
+                   (unsigned long)((Xil_In32(MBWB_LCD_BASEADDR + MBWB_LCD_STATUS_REG) &
+                                    MBWB_LCD_STATUS_LEVEL_MASK) >> MBWB_LCD_STATUS_LEVEL_SHIFT));
+        if (!cam_lcd_restarted) {
+            cam_lcd_restarted = true;
+            xil_printf("[camera] LCD frozen: restarting the live view\r\n");
+            cam_go_live();                  /* also restarts the watchdog */
+            return;
+        }
+        s_str(&s, "LCD frozen");
+    }
+    if (s.n == 0U && !cam_lost) {            /* healthy */
+        cam_health_bad = 0U;
+        cam_lcd_restarted = false;
+        return;
+    }
+    if (s.n == 0U) s_str(&s, "camera lost");
+    if (++cam_health_bad >= 2U) cam_recover(s.buf);
 }
 
 /* SW15 up: power up / set up the camera (or the test bars) and go live. */
@@ -1508,42 +2081,10 @@ static void cam_enter(void)
     }
     MBWB_ESPSPI_downscaleStart(false, false);
     MBWB_CAM_setDownscalerOwner(true);
-    cam_lcd_slow = (MBWB_BIO_getSwitches() & SW_LCD_SLOW) != 0U;
-
     if (cam_sensor_ok) {
         (void)MBWB_CAM_ov5640Stream(true);
-    } else {
-        MBWB_CAM_Ov5640Config cfg;
-        u16 id = 0U;
-        MBWB_CAM_ov5640Defaults(&cfg);
-        cfg.line_us = cam_line_us();
-        if (cam_zoom > MBWB_CAM_ov5640MaxZoom(cfg.line_us)) cam_zoom = MBWB_CAM_ov5640MaxZoom(cfg.line_us);
-        cfg.zoom   = cam_zoom;
-        cfg.flip   = CAM_FLIP;
-        cfg.mirror = CAM_MIRROR;
-        MBWB_CAM_testPattern(false, CAM_TP_PCLKDIV, CAM_TP_HBLANK, CAM_TP_VBLANK);
-        MBWB_CAM_ov5640PowerUp();
-        if (MBWB_CAM_ov5640ReadId(&id) != XST_SUCCESS) {
-            xil_printf("Camera      no OV5640 on the SCCB bus (chip ID 0x%04x): using the test bars\r\n",
-                       (unsigned)id);
-        } else {
-            u32 t0 = stopwatch_now();
-            int st = MBWB_CAM_ov5640Init(&cfg);
-            Str a;
-            s_reset(&a); s_ms10(&a, to_ms10(t0, stopwatch_now()));
-            xil_printf("Camera      OV5640 (chip ID 0x%04x) set up in %s ms%s\r\n", (unsigned)id, a.buf,
-                       (st == XST_SUCCESS) ? "" : " - some register writes were not acknowledged");
-            if (MBWB_CAM_detectPolarity() == XST_SUCCESS) {
-                xil_printf("Camera      320x320 frames arriving (HREF %s, VSYNC %s edge)\r\n",
-                           (MBWB_CAM_getCtrl() & MBWB_CAM_CTRL_HREF_POL_MASK) ? "active low" : "active high",
-                           (MBWB_CAM_getCtrl() & MBWB_CAM_CTRL_VSYNC_POL_MASK) ? "falling" : "rising");
-                cam_sensor_ok = true;
-            } else {
-                xil_printf("Camera      no 320x320 frames from the OV5640: using the test bars\r\n");
-                cam_print_info();
-                (void)MBWB_CAM_ov5640Stream(false);
-            }
-        }
+    } else if (!cam_sensor_setup()) {
+        xil_printf("Camera      using the test bars\r\n");
     }
     cam_tp = !cam_sensor_ok;
     cam_apply_speed();
@@ -1551,20 +2092,23 @@ static void cam_enter(void)
     sseg_blank(MBWB_SSEG_LO);
     cam_go_live();
     cam_t_info = xTaskGetTickCount() + pdMS_TO_TICKS(1000U);
-    xil_printf("Camera      live: BTNC capture, BTNL/BTNR zoom, BTND info, SW15 down for Wi-Fi images\r\n");
+    xil_printf("Camera      live, CNN classifying continuously: BTNC freeze + details, BTNL/BTNR zoom, "
+               "BTND info, SW15 down for Wi-Fi images\r\n");
 }
 
 /* SW15 down: give the LCD and the downscaler back to the Wi-Fi image path. */
 static void cam_leave(void)
 {
     video_display_wait(&video_display);
+    cam_fps_on = false;
+    cls_stop();
     MBWB_CAM_captureCancel();
     MBWB_CAM_liveStop();
     MBWB_ESPSPI_downscaleStart(false, false);
     MBWB_CAM_setDownscalerOwner(false);
     if (cam_sensor_ok) (void)MBWB_CAM_ov5640Stream(false);      /* software standby */
     MBWB_CAM_testPattern(false, CAM_TP_PCLKDIV, CAM_TP_HBLANK, CAM_TP_VBLANK);
-    if (lcd_ok) MBWB_LCD_setClockDivider(mode.lcd_fast ? LCD_CLKDIV : LCD_CLKDIV_SLOW);
+    if (lcd_ok) MBWB_LCD_setClockDivider((MBWB_BIO_getSwitches() & SW_LCD_SLOW) ? LCD_CLKDIV_SLOW : LCD_CLKDIV);
     cam_state = CAM_OFF;
     cam_pending_buttons = 0U;
     MBWB_BIO_setLEDs(MBWB_BIO_getSwitches() & SW_MODES);
@@ -1584,7 +2128,14 @@ static void cam_zoom_step(int dir)
     if (dir > 0 && z < cam_max_zoom()) z++;
     if (z == cam_zoom) return;
     cam_zoom = z;
-    (void)MBWB_CAM_ov5640SetZoom(cam_zoom);
+    cls_stop();
+    MBWB_CAM_liveStop();                    /* no half-zoomed frame on the LCD */
+    if (MBWB_CAM_ov5640SetZoom(cam_zoom) != XST_SUCCESS) {
+        xil_printf("[camera] zoom %lu: the OV5640 did not take the new window\r\n",
+                   (unsigned long)cam_zoom);
+        cam_recover("zoom registers not taken");    /* reset + set up at the new zoom */
+        return;
+    }
     xil_printf("[camera] zoom %lu: %lu sensor pixels square\r\n", (unsigned long)cam_zoom,
                (unsigned long)MBWB_CAM_ov5640ZoomSide(cam_zoom));
     cam_go_live();
@@ -1597,6 +2148,8 @@ static void cam_zoom_step(int dir)
 static void cam_capture(void)
 {
     video_display_wait(&video_display);
+    cls_stop();                             /* hardware path: disarm the CNN frame */
+    cam_fps_on = false;                     /* the shot is not live view */
     const u32 index = ++cam_shots;
     const u16 sw = MBWB_BIO_getSwitches();
     u32 status = 0U, ds_words = 0U;
@@ -1691,18 +2244,24 @@ static void cam_step(void)
         cam_print_info();
     }
     if (cam_state == CAM_LIVE) {
+        cam_health_step();                  /* may reset + set up the camera again */
         if (p & BTN_C)      cam_capture();
         else if (p & BTN_L) cam_zoom_step(-1);
         else if (p & BTN_R) cam_zoom_step(+1);
         else if (p & BTN_D) cam_print_info();
-        else if (((MBWB_BIO_getSwitches() & SW_LCD_SLOW) != 0U) != cam_lcd_slow) {
+        else if (cam_speed_moved()) {
             video_display_wait(&video_display);
-            cam_apply_speed();
-            xil_printf("[camera] LCD %s MHz, %lu us camera lines\r\n", cam_lcd_slow ? "25" : "50",
-                       (unsigned long)cam_line_us());
+            cls_stop();
+            MBWB_CAM_liveStop();
+            cam_apply_speed();              /* SW14 moved: LCD clock + camera lines */
+            xil_printf("[camera] LCD %s MHz, %lu us camera lines, zoom %lu\r\n", cam_lcd_mhz(),
+                       (unsigned long)cam_line_us(), (unsigned long)cam_zoom);
             cam_go_live();
+        } else if (cam_cpu_view) {
+            cam_preview();                  /* also classifies the frame */
         } else {
-            cam_preview();
+            cam_hw_fps_step();
+            cls_step();                     /* live classification */
         }
         return;
     }
@@ -1766,9 +2325,6 @@ static void image_task(void *unused)
     MBWB_ESPSPI_jpegStop();
     if (jpeg_ok) caps |= STATUS_JPEG;
     xil_printf("JPEG        %s\r\n", jpeg_ok ? "hardware decoder present" : "no decoder in this bitstream");
-    if (lcd_ok) lcd_box(0, 256, LCD_W, 24, "Software CNN self-test...", LCD_BUSY, 1U);
-    sw_cnn_selftest();
-    if (lcd_ok) MBWB_LCD_fillRect(0, 256, LCD_W, 24, LCD_BG);
     MBWB_ESPSPI_setUserStatus(STATUS_READY | caps);
     (void)MBWB_SSEG_initialize(MBWB_SSEG_BASEADDR);
     sseg_ready();

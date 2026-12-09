@@ -1,9 +1,16 @@
 # Camera mode plan (OV5640 on Pmod JA/JB)
 
-Status: **built and simulated, 2026-12-03; not yet on the board.** The camera
-(Waveshare OV5640 Camera Board (B), fisheye lens, 2x9 header) arrives in a
-few days. The sections below the "What was built" section are the original
-plan; where the build differs, "What was built" wins.
+Status (2026-12-09): **working on the board** in `final_application`
+(Vitis app `camera_app` was its first version). Live view ~25 fps at 50 MHz
+LCD SPI, continuous CNN, 4 zoom levels, and a hardware JPEG encoder
+(`jpeg_enc.sv`, `wb_camera` v1.1) streaming to the website at ~26 fps. The
+camera is soldered to a protoboard on Pmods JA/JB. Current switch map:
+root README, "Switches and controls". Routed design: LUT 76%, BRAM 133/135,
+DSP 230/240, WNS +0.129 ns (root README).
+
+The text below is the 2026-12-03 design record. The sections below "What was
+built" are the original plan; where the build differs, "What was built" wins.
+The resource estimates in it predate the routed build.
 
 ## What was built (2026-12-03)
 

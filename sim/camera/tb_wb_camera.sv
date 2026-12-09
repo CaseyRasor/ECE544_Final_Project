@@ -112,6 +112,13 @@ module tb_wb_camera;
         .o_irq(esp_irq)
     );
 
+    // encoder input of the frame test 14 encodes
+    bit          jdump_on = 0;
+    logic [15:0] jpix [$];
+    always @(posedge clk)
+        if (jdump_on && dut.u_jpeg.wr_on && dut.u_jpeg.i_pix_valid && jpix.size() < 320 * 320)
+            jpix.push_back(dut.u_jpeg.i_pix);
+
     // ---------------- register offsets ----------------
     localparam logic [7:0] C_CTRL = 8'h00, C_STATUS = 8'h04, C_CAPTURE = 8'h08, C_SIZE = 8'h0C,
                            C_LASTSIZE = 8'h10, C_FRAMES = 8'h14, C_FTIME = 8'h18, C_LTIME = 8'h1C,
@@ -629,6 +636,68 @@ module tb_wb_camera;
         end
         $display("[%0t] 13. CPU LCD access done", $time);
 
+        // ---- 14. hardware JPEG encoder (wb_camera v1.1), read like the CPU ----
+        begin
+            byte unsigned lq[64] = '{16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55,
+                14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62,
+                18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92,
+                49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99};
+            byte unsigned zz[64] = '{0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5,
+                12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+                35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51,
+                58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63};
+            logic [31:0] len, lvl;
+            logic [7:0]  scan [$];
+            int fd, n;
+            realtime t0;
+            wr(CAM + C_LIVE, 32'h0);
+            set_full_frames();
+            rd(CAM + 32'h90, q);
+            `CHECK(q[31:16] == 16'd1024, ("JPG_LEVEL depth %0d, expected 1024", q[31:16]))
+            for (int t = 0; t < 2; t++)
+                for (int k = 0; k < 64; k++) begin
+                    // quality 50 = the Annex K tables; chroma: 17 18 24 47 / 99
+                    int r = zz[k] / 8, c = zz[k] % 8, qv;
+                    if (t == 0) qv = lq[zz[k]];
+                    else qv = (r < 4 && c < 4) ? ((r + c == 0) ? 17 : (r == 0 && c == 1) || (r == 1 && c == 0) ? 18 :
+                              (r == 1 && c == 1) ? 21 : (r == 0 && c == 2) || (r == 2 && c == 0) ? 24 :
+                              (r == 1 && c == 2) || (r == 2 && c == 1) ? 26 : (r == 2 && c == 2) ? 56 :
+                              (r == 0 && c == 3) || (r == 3 && c == 0) ? 47 : (r == 1 && c == 3) || (r == 3 && c == 1) ? 66 : 99) : 99;
+                    wr(CAM + 32'h94, ((t * 64 + k) << 16) | ((65536 + qv / 2) / qv));
+                end
+            jdump_on = 1;
+            wr(CAM + 32'h80, 32'h2);			// ONE
+            t0 = $realtime;
+            len = 0;
+            forever begin
+                rd(CAM + 32'h90, lvl);
+                if (len == 0) begin
+                    rd(CAM + 32'h84, q);
+                    if (q[1]) begin rd(CAM + 32'h88, len); rd(CAM + 32'h90, lvl); end
+                end
+                n = lvl[15:0];
+                if (len != 0 && n > (len[23:0] + 3) / 4 - scan.size() / 4) n = (len[23:0] + 3) / 4 - scan.size() / 4;
+                for (int i = 0; i < n; i++) begin
+                    rd(CAM + 32'h8C, q);
+                    for (int b = 0; b < 4; b++) scan.push_back(q[8*b +: 8]);
+                end
+                if (len != 0 && scan.size() / 4 == (len[23:0] + 3) / 4) break;
+                if ($realtime - t0 > 150_000_000.0) break;
+            end
+            `CHECK(len[31] && !len[30], ("JPG_LEN %h: want VALID, not BAD", len))
+            `CHECK(jpix.size() == 320 * 320, ("encoder took %0d pixels", jpix.size()))
+            rd(CAM + 32'h84, q);
+            `CHECK(q[16] && !q[17] && !q[18] && !q[1], ("JPG_STATUS %h after one frame", q))
+            fd = $fopen("jenc_pix.hex", "w");
+            foreach (jpix[i]) $fdisplay(fd, "%04h", jpix[i]);
+            $fclose(fd);
+            fd = $fopen("jenc_scan.hex", "w");
+            for (int i = 0; i < len[23:0] && i < scan.size(); i++) $fdisplay(fd, "%02h", scan[i]);
+            $fclose(fd);
+            $display("[%0t] 14. hardware JPEG: one frame, %0d scan bytes (compared by jpeg_enc_model.py check)",
+                     $time, len[23:0]);
+        end
+
         if (errors == 0) $display("*** TEST PASSED ***");
         else             $display("*** TEST FAILED: %0d errors ***", errors);
         $finish;
@@ -636,7 +705,7 @@ module tb_wb_camera;
 
     // watchdog
     initial begin
-        repeat (2000) #1_000_000;			// 2 s of simulated time
+        repeat (2400) #1_000_000;			// 2.4 s of simulated time
         $display("*** TEST FAILED: watchdog ***");
         $finish;
     end
