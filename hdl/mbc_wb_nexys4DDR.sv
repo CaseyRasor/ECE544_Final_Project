@@ -77,10 +77,10 @@ module mbc_wb_nexys4DDR (
     // ESP32 SPI link (Pmod header JD, the ESP32 is the SPI master)
     input  wire		ESP_SCLK,	// ESP32 SCLK -> FPGA
     input  wire		ESP_CS_N,	// ESP32 CS#  -> FPGA
-    input  wire		ESP_MOSI,	// ESP32 MOSI -> FPGA (quad IO0)
-    inout  wire		ESP_MISO,	// FPGA -> ESP32 MISO (quad IO1: ESP32 -> FPGA)
-    input  wire		ESP_IO2,	// ESP32 -> FPGA quad IO2 (ESP32 WP)
-    input  wire		ESP_IO3,	// ESP32 -> FPGA quad IO3 (ESP32 HD)
+    inout  wire		ESP_MOSI,	// ESP32 MOSI -> FPGA (quad IO0; FPGA drives it in a quad read)
+    inout  wire		ESP_MISO,	// FPGA -> ESP32 MISO (quad IO1: ESP32 -> FPGA in a quad write)
+    inout  wire		ESP_IO2,	// quad IO2 (ESP32 WP), both directions
+    inout  wire		ESP_IO3,	// quad IO3 (ESP32 HD), both directions
     output wire		ESP_ATTN,	// FPGA -> ESP32 attention request
 
     // OV5640 camera (Pmod headers JA and JB)
@@ -181,6 +181,7 @@ module mbc_wb_nexys4DDR (
     wire       dp_raw;    // decimal point
     wire [7:0] an_raw;    // 8 anodes for 8 digits
     wire       esp_miso_out, esp_miso_oe;	// ESP_MISO tri-state (quad SPI)
+    wire       esp_io0_out, esp_io2_out, esp_io3_out, esp_qoe;	// quad read: IO0/IO2/IO3
     wire       cam_reset_low, cam_sioc_low, cam_siod_low;	// camera open-drain pins
     
     // 7‑segment raw signals from wb_subsystem
@@ -344,6 +345,10 @@ module mbc_wb_nexys4DDR (
 	.ESP_IO1(ESP_MISO),
 	.ESP_IO2(ESP_IO2),
 	.ESP_IO3(ESP_IO3),
+	.ESP_IO0_OUT(esp_io0_out),
+	.ESP_IO2_OUT(esp_io2_out),
+	.ESP_IO3_OUT(esp_io3_out),
+	.ESP_QOE(esp_qoe),
 	.ESP_ATTN(ESP_ATTN),
 
 	// OV5640 camera
@@ -365,6 +370,11 @@ module mbc_wb_nexys4DDR (
     // ESP32 MISO is bidirectional: the FPGA drives it, except during a quad
     // write, when it is the ESP32's IO1 data line (wb_esp_spi v2.0).
     assign ESP_MISO = esp_miso_oe ? esp_miso_out : 1'bz;
+    // IO0 (MOSI), IO2 and IO3 are driven only in a quad read's data phase
+    // (wb_esp_spi v2.4); the rest of the time the ESP32 drives them.
+    assign ESP_MOSI = esp_qoe ? esp_io0_out : 1'bz;
+    assign ESP_IO2  = esp_qoe ? esp_io2_out : 1'bz;
+    assign ESP_IO3  = esp_qoe ? esp_io3_out : 1'bz;
 
     // Camera open-drain lines: pull low or release to the camera board's pull-ups.
     assign CAM_RESETN = cam_reset_low ? 1'b0 : 1'bz;

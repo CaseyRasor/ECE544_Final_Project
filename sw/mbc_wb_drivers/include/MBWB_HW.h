@@ -340,6 +340,27 @@ extern "C" {
 #define MBWB_CAM_DROPS_REG         MBWB_REG18  // byte offset 0x48  RO  [15:0] cut, [31:16] skipped
 #define MBWB_CAM_LIVE_REG          MBWB_REG19  // byte offset 0x4C  RW  [0] live view
 
+
+/* hardware JPEG encoder (wb_camera v1.1), byte offsets 0x80.. */
+#define MBWB_CAM_JPG_CTRL_REG      0x20U       // byte offset 0x80  RW  [0] CONT, [1] ONE; W [2] RESET
+#define MBWB_CAM_JPG_STATUS_REG    0x21U       // byte offset 0x84  RO [0] BUSY [1] LEN_AVAIL; W1C [16] DONE [17] BAD [18] LEN_OVF
+#define MBWB_CAM_JPG_LEN_REG       0x22U       // byte offset 0x88  RO (pops) [31] VALID [30] BAD [23:0] bytes
+#define MBWB_CAM_JPG_DATA_REG      0x23U       // byte offset 0x8C  RO (pops) scan word, first byte in [7:0]
+#define MBWB_CAM_JPG_LEVEL_REG     0x24U       // byte offset 0x90  RO  [15:0] words, [31:16] depth (0: no encoder)
+#define MBWB_CAM_JPG_QTAB_REG      0x25U       // byte offset 0x94  W   [22:16] entry, [15:0] round(65536/Q)
+
+#define MBWB_CAM_JPG_CTRL_CONT_MASK    0x00000001U
+#define MBWB_CAM_JPG_CTRL_ONE_MASK     0x00000002U
+#define MBWB_CAM_JPG_CTRL_RESET_MASK   0x00000004U
+#define MBWB_CAM_JPG_STATUS_BUSY_MASK  0x00000001U
+#define MBWB_CAM_JPG_STATUS_LEN_MASK   0x00000002U
+#define MBWB_CAM_JPG_STATUS_DONE_MASK  0x00010000U
+#define MBWB_CAM_JPG_STATUS_BAD_MASK   0x00020000U
+#define MBWB_CAM_JPG_STATUS_LOVF_MASK  0x00040000U
+#define MBWB_CAM_JPG_LEN_VALID_MASK    0x80000000U
+#define MBWB_CAM_JPG_LEN_BAD_MASK      0x40000000U
+#define MBWB_CAM_JPG_LEN_BYTES_MASK    0x00FFFFFFU
+
 #define MBWB_CAM_ID_VALUE          0x43414D35U  // "CAM5"
 
 /* CAM_CTRL fields */

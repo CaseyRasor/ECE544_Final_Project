@@ -64,12 +64,16 @@ static int cam_powered(void)
     return cam_present && (m_ctrl & 1U) && !(m_ctrl & 4U) && !(m_ctrl & 2U);
 }
 
+/* Pixel rate (HTS counts at it) and internal PCLK, MBWB_CAM_OV5640.c v1.1 */
+#define PIX_MHZ   102.083333
+#define IPCLK_MHZ 371.0         /* DVP PCLK x divider, measured on the board */
+
 static double cam_frame_us(void)
 {
     u32 hts = ((u32)cam_regs[0x380c] << 8) | cam_regs[0x380d];
     u32 vts = ((u32)cam_regs[0x380e] << 8) | cam_regs[0x380f];
     if (hts == 0 || vts == 0) return 40000.0;
-    return (double)hts * vts / 51.041667;
+    return (double)hts * vts / (PIX_MHZ / ((cam_regs[0x3035] >> 4) ? (cam_regs[0x3035] >> 4) : 1));
 }
 
 static int cam_streaming(void) { return cam_powered() && cam_regs[0x3008] == 0x02 && cam_stream_start >= 0; }
@@ -108,6 +112,11 @@ static void ctrl_write(u32 v)
     }
 }
 
+/* fault injection: the next cam_drop_n writes to cam_drop_reg are
+ * acknowledged but do not take (a glitched SCCB transfer) */
+static u16 cam_drop_reg;
+static int cam_drop_n;
+
 static void sccb_cmd(u32 v)
 {
     int read = (v >> 31) & 1;
@@ -128,6 +137,7 @@ static void sccb_cmd(u32 v)
     if (cam_nwrites < 4) cam_first_writes[cam_nwrites] = reg;
     cam_nwrites++;
     if (reg == 0x3008 && (dat & 0x80)) { cam_reset_regs(); return; }   /* software reset */
+    if (cam_drop_n > 0 && reg == cam_drop_reg) { cam_drop_n--; return; }
     cam_regs[reg] = dat;
     cam_written[reg] = 1;
     if (reg == 0x3008) {
@@ -210,30 +220,47 @@ void MBWB_LCD_setWindow(u32 X0, u32 Y0, u32 X1, u32 Y1)
 
 static u32 r16(u16 reg) { return ((u32)cam_regs[reg] << 8) | cam_regs[reg + 1]; }
 
-static void check_timing(u32 zoom)
+/* line_lo..line_hi: output line period (us), fps_lo..fps_hi: frame rate */
+static void check_timing(u32 zoom, double line_lo, double line_hi, double fps_lo, double fps_hi)
 {
-    static const u32 side[5] = { 1936, 1536, 1216, 960, 640 };
+    static const u32 side[4] = { 1920, 1280, 640, 320 };
     u32 c = side[zoom];
+    u32 full = zoom >= 1;
+    u32 sub = full ? 1 : 2, sd = cam_regs[0x3035] >> 4;
     u32 hs = r16(0x3800), vs = r16(0x3802), he = r16(0x3804), ve = r16(0x3806);
     u32 hts = r16(0x380c), vts = r16(0x380e);
-    u32 isp_w = (he - hs + 1) / 2 - 2 * r16(0x3810);
-    u32 isp_h = (ve - vs + 1) / 2 - 2 * r16(0x3812);
-    double row_us  = hts / 51.041667;
+    u32 isp_w = (he - hs + 1) / sub - 2 * r16(0x3810);
+    u32 isp_h = (ve - vs + 1) / sub - 2 * r16(0x3812);
+    double row_us  = hts / (PIX_MHZ / sd);
     double line_us = row_us * isp_h / 320.0;
     double fps     = 1e6 / (row_us * vts);
 
     printf("  zoom %u: window %u..%u x %u..%u, ISP in %ux%u, HTS %u VTS %u, "
-           "out line %.1f us, %.1f fps, bands %u/%u\n",
-           zoom, hs, he, vs, ve, isp_w, isp_h, hts, vts, line_us, fps,
+           "sysdiv %u, out line %.1f us, %.1f fps, bands %u/%u\n",
+           zoom, hs, he, vs, ve, isp_w, isp_h, hts, vts, sd, line_us, fps,
            cam_regs[0x3a0e], cam_regs[0x3a0d]);
-    CHECK(isp_w == c / 2 && isp_h == c / 2, "ISP input %ux%u, expected %u square", isp_w, isp_h, c / 2);
+    CHECK(isp_w == c / sub && isp_h == c / sub, "ISP input %ux%u, expected %u square", isp_w, isp_h, c / sub);
+    CHECK(full ? (cam_regs[0x3814] == 0x11 && cam_regs[0x3815] == 0x11 && cam_regs[0x3618] == 0x04 &&
+                  cam_regs[0x3709] == 0x12 && cam_regs[0x4004] == 0x06)
+               : (cam_regs[0x3814] == 0x31 && cam_regs[0x3815] == 0x31 && cam_regs[0x3618] == 0x00 &&
+                  cam_regs[0x3709] == 0x52 && cam_regs[0x4004] == 0x02),
+          "mode registers for zoom %u (0x3814 %02x)", zoom, cam_regs[0x3814]);
+    CHECK(sd >= 1 && sd <= 4 && (cam_regs[0x3035] & 0x0F) == 1, "system divider 0x3035 = %02x", cam_regs[0x3035]);
     CHECK(he <= 2623 && ve <= 1951 && (hs & 1) == 0 && (vs & 1) == 0, "window outside the sensor");
-    CHECK((he - hs + 1) / 2 + 280 <= hts, "HTS %u too short for a %u-pixel row", hts, (he - hs + 1) / 2);
-    CHECK(vts >= (ve - vs + 1) / 2 + 32, "VTS %u too short", vts);
-    CHECK(line_us >= 112.0 && line_us <= 125.0, "output line period %.1f us (LCD needs > 109)", line_us);
-    CHECK(fps >= 20.0 && fps <= 27.0, "%.1f fps", fps);
-    /* 640 bytes per line must fit in the line at the DVP PCLK */
-    CHECK(640.0 / (102.083 / cam_regs[0x3824]) < line_us * 0.8, "PCLK too slow for the line");
+    CHECK((he - hs + 1) / sub + 280 <= hts, "HTS %u too short for a %u-pixel row", hts, (he - hs + 1) / sub);
+    CHECK(vts >= (ve - vs + 1) / sub + 24, "VTS %u too short (Linux minimum vblank 24)", vts);
+    CHECK(hts >= 1896 && hts <= 8191, "HTS %u outside 1896..8191", hts);
+    CHECK(line_us >= line_lo && line_us <= line_hi, "output line period %.1f us, expected %.1f..%.1f",
+          line_us, line_lo, line_hi);
+    CHECK(fps >= fps_lo && fps <= fps_hi, "%.1f fps, expected %.1f..%.1f", fps, fps_lo, fps_hi);
+    /* 640 bytes per output line must leave within one sensor ROW (<= 90 %):
+     * measured on the board (14.3 MHz broke zoom 1 at 116 us lines).  Only
+     * checked for the 116 us mode: 53 us lines need a PCLK-clocked receiver. */
+    if (line_lo > 100.0)
+        CHECK(640.0 / (IPCLK_MHZ / cam_regs[0x3824] / sd) < row_us * 0.9, "PCLK %.1f MHz too slow for a %.1f us row",
+              IPCLK_MHZ / cam_regs[0x3824] / sd, row_us);
+    else
+        printf("    (needs PCLK >= %.1f MHz)\n", 640.0 / (row_us * 0.9));
     CHECK(r16(0x3a02) < vts && r16(0x3a14) < vts && r16(0x3a02) > vts / 2, "max exposure %u (VTS %u)", r16(0x3a02), vts);
     CHECK(abs((int)r16(0x3a08) - (int)(row_us > 0 ? 10000.0 / row_us : 0)) <= 1, "B50 step %u", r16(0x3a08));
     CHECK(abs((int)r16(0x3a0a) - (int)(8333.3 / row_us)) <= 1, "B60 step %u", r16(0x3a0a));
@@ -265,43 +292,65 @@ int main(void)
     CHECK(cam_regs[0x3008] == 0x02 && cam_streaming(), "not streaming at the end");
     CHECK(cam_regs[0x4300] == 0x61 && cam_regs[0x501f] == 0x01, "format %02x %02x", cam_regs[0x4300], cam_regs[0x501f]);
     CHECK(r16(0x3808) == 320 && r16(0x380a) == 320, "output size %ux%u", r16(0x3808), r16(0x380a));
-    CHECK(cam_regs[0x3814] == 0x31 && cam_regs[0x3815] == 0x31, "subsampling");
     CHECK(cam_regs[0x5001] == 0xa3, "ISP scaler not on (0x5001 = %02x)", cam_regs[0x5001]);
-    CHECK(cam_regs[0x3034] == 0x18 && cam_regs[0x3035] == 0x21 && cam_regs[0x3036] == 98 &&
+    CHECK(cam_regs[0x3034] == 0x18 && cam_regs[0x3035] == 0x11 && cam_regs[0x3036] == 98 &&
           cam_regs[0x3037] == 0x13 && cam_regs[0x3108] == 0x01, "PLL registers");
-    CHECK(cam_regs[0x460c] == 0x22 && cam_regs[0x3824] == 10, "PCLK divider");
+    CHECK(cam_regs[0x460c] == 0x22 && cam_regs[0x3824] == 14, "PCLK divider");
     CHECK(cam_regs[0x3820] == 0x46 && cam_regs[0x3821] == 0x00, "flip/mirror %02x %02x", cam_regs[0x3820], cam_regs[0x3821]);
     CHECK(cam_regs[0x503d] == 0x00, "colour bars on");
     CHECK(cam_regs[0x3503] == 0x00, "AEC/AGC not auto");
     CHECK(m_size == ((320U << 16) | 320U), "peripheral SIZE %x", m_size);
     CHECK((m_ctrl & 0xFE0U) == 0, "sampling options not default: CTRL %x", m_ctrl);
-    check_timing(1);
+    check_timing(1, 112.0, 125.0, 24.0, 27.0);
 
-    printf("3. zoom levels\n");
-    for (u32 z = 0; z < MBWB_CAM_ZOOM_LEVELS; z++) {
+    printf("3. zoom levels, 116 us lines (LCD at 50 MHz)\n");
+    CHECK(MBWB_CAM_ov5640MaxZoom(116) == 3 && MBWB_CAM_ov5640MaxZoom(53) == 3 && MBWB_CAM_ov5640MaxZoom(232) == 3,
+          "max zoom %u %u %u", MBWB_CAM_ov5640MaxZoom(116), MBWB_CAM_ov5640MaxZoom(53), MBWB_CAM_ov5640MaxZoom(232));
+    for (u32 z = 0; z <= MBWB_CAM_ov5640MaxZoom(116); z++) {
         CHECK(MBWB_CAM_ov5640SetZoom(z) == XST_SUCCESS, "SetZoom(%u) failed", z);
-        CHECK(cam_regs[0x3212] == 0xa3, "group hold not launched");
-        check_timing(z);
+        CHECK(cam_regs[0x3008] == 0x02 && cam_streaming(), "not streaming after SetZoom(%u)", z);
+        check_timing(z, 112.0, 125.0, 24.0, 27.0);
     }
-    CHECK(MBWB_CAM_ov5640SetZoom(7) == XST_SUCCESS && r16(0x3804) - r16(0x3800) + 1 == 640 + 64, "zoom clamp");
+    /* a write that does not take: SetZoom writes the set again */
+    MBWB_CAM_ov5640SetZoom(0);
+    cam_drop_reg = 0x380d; cam_drop_n = 1;
+    CHECK(MBWB_CAM_ov5640SetZoom(2) == XST_SUCCESS, "SetZoom did not retry a lost write");
+    CHECK(cam_drop_n == 0 && cam_streaming(), "retry: drop %d, streaming %d", cam_drop_n, cam_streaming());
+    check_timing(2, 112.0, 125.0, 24.0, 27.0);
+    /* ... and gives up (still streaming) when it keeps failing */
+    cam_drop_reg = 0x3805; cam_drop_n = 100;
+    CHECK(MBWB_CAM_ov5640SetZoom(3) == XST_FAILURE, "SetZoom missed a register that never took");
+    CHECK(cam_streaming(), "not streaming after a failed SetZoom");
+    cam_drop_n = 0;
+    /* in standby it stays in standby */
+    MBWB_CAM_ov5640Stream(false);
+    CHECK(MBWB_CAM_ov5640SetZoom(1) == XST_SUCCESS && cam_regs[0x3008] == 0x42, "SetZoom woke the sensor");
+    MBWB_CAM_ov5640Stream(true);
+    CHECK(MBWB_CAM_ov5640SetZoom(9) == XST_SUCCESS && r16(0x3804) - r16(0x3800) + 1 == 320 + 32, "zoom clamp");
+    /* levels 0-2 keep v1.2's 102 MHz clock at 116 us lines; 1:1 needs divider 2 */
+    for (u32 z = 0; z < MBWB_CAM_ZOOM_LEVELS; z++) {
+        MBWB_CAM_ov5640SetZoom(z);
+        CHECK(cam_regs[0x3035] == (z == 3 ? 0x21 : 0x11), "zoom %u: 0x3035 = %02x", z, cam_regs[0x3035]);
+    }
+    /* and back from the full-resolution mode to the subsampled one */
     MBWB_CAM_ov5640SetZoom(1);
-    CHECK(MBWB_CAM_ov5640MaxZoom(116) == 4 && MBWB_CAM_ov5640MaxZoom(232) == 3, "max zoom %u %u",
-          MBWB_CAM_ov5640MaxZoom(116), MBWB_CAM_ov5640MaxZoom(232));
+    check_timing(1, 112.0, 125.0, 24.0, 27.0);
     printf("  232 us lines (LCD at 25 MHz):\n");
     MBWB_CAM_ov5640SetLineTime(232);
-    for (u32 z = 0; z <= 3; z++) {
-        u32 hts, vts;
-        double row_us, line_us;
+    for (u32 z = 0; z < MBWB_CAM_ZOOM_LEVELS; z++) {
+        CHECK(MBWB_CAM_ov5640SetZoom(z) == XST_SUCCESS, "SetZoom(%u) at 232 us failed", z);
+        check_timing(z, 224.0, 250.0, 12.0, 13.6);
+    }
+    printf("  53 us lines (LCD at 100 MHz needs 51.2 us):\n");
+    MBWB_CAM_ov5640SetLineTime(53);
+    for (u32 z = 0; z < MBWB_CAM_ZOOM_LEVELS; z++) {
         MBWB_CAM_ov5640SetZoom(z);
-        hts = r16(0x380c); vts = r16(0x380e);
-        row_us  = hts / 51.041667;
-        line_us = row_us * ((r16(0x3806) - r16(0x3802) + 1) / 2 - 2 * r16(0x3812)) / 320.0;
-        printf("  zoom %u: HTS %u VTS %u, out line %.1f us, %.1f fps\n", z, hts, vts, line_us, 1e6 / (row_us * vts));
-        CHECK(line_us >= 225.0 && line_us <= 240.0 && hts <= 8191, "232 us lines at zoom %u: %.1f us", z, line_us);
+        /* levels 0 and 1 are held back by the minimum HTS (1896): ~56 and ~74 us lines */
+        check_timing(z, 52.5, z == 1 ? 75.0 : z == 0 ? 57.0 : 54.0, z == 1 ? 40.0 : 50.0, 61.0);
     }
     MBWB_CAM_ov5640SetLineTime(116);
     MBWB_CAM_ov5640SetZoom(1);
-    check_timing(1);
+    check_timing(1, 112.0, 125.0, 24.0, 27.0);
 
     printf("4. options\n");
     MBWB_CAM_ov5640SetFlipMirror(false, true);
@@ -314,7 +363,7 @@ int main(void)
     CHECK(cam_regs[0x3019] == 0x00, "flash off");
     MBWB_CAM_ov5640SetPclkDivider(40);
     CHECK(cam_regs[0x3824] == 31, "PCLK divider clamp");
-    MBWB_CAM_ov5640SetPclkDivider(10);
+    MBWB_CAM_ov5640SetPclkDivider(14);
     MBWB_CAM_setSccbClock(400000);
     CHECK((m_sccbcfg >> 16) == 62 && (m_sccbcfg & 0xFF) == 0x78, "SCCBCFG %x for 400 kHz", m_sccbcfg);
     MBWB_CAM_setSccbClock(100000);

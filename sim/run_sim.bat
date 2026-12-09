@@ -39,6 +39,8 @@ call %VIVADO_BIN%\xvlog.bat -sv -d CNN_FAST_SIM -i %CNN%\generated ^
   %HDL%\camera\cam_dvp_rx.sv ^
   %HDL%\camera\cam_sccb.sv ^
   %HDL%\camera\cam_testpattern.sv ^
+  %HDL%\camera\jpeg_enc_tables.sv ^
+  %HDL%\camera\jpeg_enc.sv ^
   %HDL%\camera\wb_camera.sv ^
   %HDL%\wishbone\wb_subsystem.sv ^
   tb_wb_lcd.sv || exit /b 1

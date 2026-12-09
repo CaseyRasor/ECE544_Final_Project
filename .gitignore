@@ -81,3 +81,21 @@ desktop.ini
 /sim/jpeg/xsim_work_raster/
 /nlviewcommon.logfile
 __pycache__/
+
+# ---- Local clutter -----------------------------------------------------------
+# Old copy of the uploader from before it became a submodule (has node_modules,
+# .pio build output and a secrets.h with Wi-Fi credentials).
+/PlatformIO/ESP32-image-uploader.old/
+# Exported Claude Code session transcripts
+/20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]-*.txt
+# Board testbench output (scripts/board_test/board_test.py)
+/scripts/board_test/run.txt
+/scripts/board_test/board_test_last_frame.jpg
+
+# ---- Secrets (anywhere in the tree) ------------------------------------------
+# Wi-Fi passwords, cloud device tokens. Only the templates are committed.
+secrets.*
+*-secrets.*
+!secrets.example.*
+.env
+.env.*
