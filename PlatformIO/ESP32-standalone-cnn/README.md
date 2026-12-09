@@ -8,7 +8,7 @@ like-for-like software baseline for the hardware CNN accelerator.
 | Network | int8 MobileNetV1-0.25, 128x128 RGB -> bird/cat/dog/horse (Verilog-MobileNet 9a02349, `mobilenet025-animals128-seed7`, 13.3 M MACs) | **the same `model.tflite`** (SHA-256 checked against the manifest and the RTL profile) |
 | CNN arithmetic | RTL, verified bit-exact against the TFLite int8 interpreter | TensorFlow Lite Micro: same int8 layers and weights; requantization rounding differs slightly (see below) |
 | Input | 320x320 upload, area filter 5 -> 2 (weights 2,2,1 / 1,2,2, `(sum+12)/25`) to 128x128, pixel LUT in hardware | the same filter in C, **bit-identical** CNN input (CRC-checked on 112 images), same LUT |
-| Compute | 8-lane CNN accelerator at 150 MHz (MicroBlaze for the rest) | 2x Xtensa LX7 at 240 MHz, ESP-NN int8 vector kernels on both cores (or plain C) |
+| Compute | 16-lane x 8-pixel CNN accelerator at 150 MHz (MicroBlaze for the rest) | 2x Xtensa LX7 at 240 MHz, ESP-NN int8 vector kernels on both cores (or plain C) |
 | Image path | browser -> ESP32 (Wi-Fi) -> FPGA (SPI) | browser -> ESP32 (Wi-Fi) |
 
 **Accuracy: the same.** On 112 images (the 8 demo photos, 12 variants of each:
@@ -34,12 +34,14 @@ golden fixtures exactly; full results in `results/esp32_vs_fpga.md`.
 | ESP32-S3, ESP-NN, one core, weights PSRAM, arena internal RAM | 47.5 ms | 11.4 M |
 | ESP32-S3, ESP-NN, one core, weights flash, arena PSRAM | 58.6 ms | 14.1 M |
 | ESP-DL, both cores (`env:esp32s3_espdl`, *re-quantized model: 99/112 correct*) | 30.5 ms (31.3 ms avg) | 7.32 M |
-| **FPGA accelerator, 8 lanes, 150 MHz** | **11.2 ms** | 1.68 M at 150 MHz |
+| **FPGA accelerator, 16 lanes x 8 pixels, 150 MHz (current bitstream)** | **0.78 ms** | 117 k at 150 MHz |
+| FPGA accelerator, 8 lanes, 150 MHz (earlier core) | 11.2 ms | 1.68 M at 150 MHz |
 
-The FPGA is **3.0x faster** in wall time with 0.63x the clock (the ESP32 was
-4.3x slower before the speed-ups below). The FPGA figure is the 128x128 core's
-cycle count (1,678,363, from the Verilog-MobileNet 9a02349 simulation) at
-150 MHz; time it on the board once the 128x128 bitstream is built.
+The FPGA's current 16x8 core is **~41x faster** than the ESP32's best build in
+wall time with 0.63x the clock (the earlier 8-lane core was 3.0x faster). Both
+FPGA figures are RTL simulation cycle counts at 150 MHz (116,974 and
+1,678,363); the 16x8 core is bit-exact with the 8-lane one on the 5 golden
+fixtures, so the accuracy comparison below still holds.
 
 **ESP32 speed-ups** (each flashed and checked: 112/112 same class as the FPGA,
 scores unchanged):

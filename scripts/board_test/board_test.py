@@ -221,7 +221,7 @@ def make_images(tmp):
         rf = Path(tmp) / (png.stem + '.rgb565')
         rf.write_bytes(raw)
         jf = Path(tmp) / (png.stem + '.jpg')
-        im.save(jf, quality=90)
+        im.save(jf, quality=int(os.environ.get('JPEG_QUALITY', '90')))   # JPEG_QUALITY=60: browser-sized frames
         imgs.append({'name': png.stem, 'label': label, 'raw': rf, 'jpg': jf})
     return imgs
 

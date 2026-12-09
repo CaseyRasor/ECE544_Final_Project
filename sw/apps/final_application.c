@@ -281,6 +281,7 @@ static u16  switches(void) { return test_sw_on ? test_sw : MBWB_BIO_getSwitches(
 #define MBOX_TXTEST         0x03U           /* 0x03NNNNNN: send N test bytes to the ESP32 */
 #define MBOX_STREAM         0x04U           /* 0x04......: website viewers: camera frames for 2 s */
 #define MBOX_STREAM_COUNT   0x00800000U     /* 0x0480NNNN: ... and there are NNNN viewers (0: stop) */
+#define MBOX_STREAM_QUALITY(w) (((w) >> 16) & 0x7FU)  /* 0x048QNNNN: Q = JPEG quality 1-100 (0: keep) */
 #define STATUS_JPEG_VIDEO   0x0002U         /* JPEG frames may carry the video label */
 #define STATUS_VIDEO        0x0040U         /* RGB565 with the live-video label */
 #define STATUS_PIPELINE     0x0080U         /* video CRC trailer and LCD counter */
@@ -329,7 +330,11 @@ static u32  crc_tab[4][256];                             /* slice-by-4 tables */
 static u32  row_words[IMG_ROW_BYTES / 4U];               /* one row off the wire */
 #define     row_bytes ((u8 *)row_words)                  /* same row as bytes */
 static u16  row_px[IMG_W] __attribute__((aligned(4)));  /* streaming: one LCD row */
-static u16 frames[2][IMG_W * IMG_H] __attribute__((aligned(4)));  /* RGB565 frames in DDR2 */
+/* RGB565 frames in DDR2: one on the LCD, one being received, two waiting
+ * their turn (browser video is paced, see video_pace()) */
+#define DISPLAY_FRAMES      4U
+#define DISPLAY_WAITING     2U
+static u16 frames[DISPLAY_FRAMES][IMG_W * IMG_H] __attribute__((aligned(4)));
 static u16 *frame = frames[0];      /* the frame being received (photos: frames[0]) */
 static VideoDisplay video_display;
 static bool video_layout;           /* the LCD shows the video panels */
@@ -709,7 +714,7 @@ static void print_rx_timing(u32 index, u32 total)
  */
 #define STREAM_BYTES        (IMG_W * IMG_H * 2U)
 #define STREAM_KEEP_MS      2000U
-#define STREAM_QUALITY      60U         /* hardware JPEG quality (the ESP32's encoder uses 60 too) */
+#define STREAM_QUALITY      70U         /* hardware JPEG quality until the ESP32 sends one */
 static u32  stream_buf[2][IMG_W * IMG_H / 2U] __attribute__((aligned(4)));
 static bool stream_full[2];             /* captured, not sent yet */
 static u32  stream_seq_of[2];
@@ -717,9 +722,22 @@ static int  stream_cls_of[2];
 static u32  stream_len_of[2];           /* bytes to send */
 static u32  stream_off_of[2];           /* ... from this byte of the buffer */
 static bool stream_jpeg_of[2];          /* a JPEG file (else raw RGB565) */
+static u32  stream_q_of[2];             /* ... and its JPEG quality */
+/* JPEG quality for the stream: the website's slider, through the ESP32's
+ * keep-alive (MBOX_STREAM_QUALITY).  A change reloads the encoder's tables. */
+static u32  stream_quality = STREAM_QUALITY;
 static u32  stream_seq;
 static int  stx_buf = -1;               /* the buffer being sent, or -1 */
-static char stx_head[48];
+static char stx_head[128];
+
+/* What the LCD shows around the picture (defined below): a JPEG frame's
+ * header carries it so the website can draw the same bands. */
+static s32  cls_scores[4];
+static int  cls_verdict;
+static u32  cls_cnn10, cls_rate10;
+static u32  cam_zoom;
+static bool cam_tp, cv_on, cam_cpu_view;
+static u32  cam_max_zoom(void);
 static u32  stx_head_len, stx_head_sent, stx_sent, stx_last;
 static u32  stream_sent, stream_aborts, stream_cap_bad;
 
@@ -734,10 +752,26 @@ static void stream_start_next(void)
     s_str(&h, stream_jpeg_of[b] ? "CAMJPEG " : "CAMFRAME "); s_uint(&h, stream_seq_of[b]);
     s_str(&h, " "); s_uint(&h, stream_len_of[b]);
     s_str(&h, " "); s_str(&h, stream_cls_of[b] >= 0 ? class_names[stream_cls_of[b]] : "none");
-    if (stream_jpeg_of[b]) { s_str(&h, " "); s_uint(&h, STREAM_QUALITY); }
-    s_str(&h, "\r\n");
+    Str e;                                  /* Str holds 63 characters: two of them */
+    s_reset(&e);
+    if (stream_jpeg_of[b]) {
+        /* ... <quality> then the LCD's bands: verdict (-2 classifying, -1 no
+         * animal, 0..3), the four scores, zoom step and steps, CNN time and
+         * results/s (x10), flags (1 CNN, 2 test bars, 4 CNN view, 8 CPU path) */
+        s_str(&h, " "); s_uint(&h, stream_q_of[b]);
+        s_str(&e, " "); s_int(&e, cls_verdict);
+        for (u32 i = 0; i < 4U; i++) { s_str(&e, " "); s_int(&e, cls_scores[i]); }
+        s_str(&e, " "); s_uint(&e, cam_zoom + 1U);
+        s_str(&e, " "); s_uint(&e, cam_max_zoom() + 1U);
+        s_str(&e, " "); s_uint(&e, cls_cnn10);
+        s_str(&e, " "); s_uint(&e, cls_rate10);
+        s_str(&e, " "); s_uint(&e, (cnn_ok ? 1U : 0U) | (cam_tp ? 2U : 0U) | (cv_on ? 4U : 0U) |
+                                   (cam_cpu_view ? 8U : 0U));
+    }
+    s_str(&e, "\r\n");
     u32 n = 0U;
-    while (h.buf[n] != 0 && n < sizeof(stx_head)) { stx_head[n] = h.buf[n]; n++; }
+    for (u32 i = 0; h.buf[i] != 0 && n < sizeof(stx_head); i++) stx_head[n++] = h.buf[i];
+    for (u32 i = 0; e.buf[i] != 0 && n < sizeof(stx_head); i++) stx_head[n++] = e.buf[i];
     stx_head_len = n;
     stx_head_sent = stx_sent = 0U;
     stx_last = stopwatch_now();
@@ -749,11 +783,11 @@ static void stream_start_next(void)
  * emptied) so replies are not held up. */
 static void jpeg_drain(void);
 
-static void stream_pump(void)
+static bool stream_pump_once(void)
 {
     jpeg_drain();
     if (stx_buf < 0) stream_start_next();
-    if (stx_buf < 0) return;
+    if (stx_buf < 0) return false;
     u32 k = 0U;
     if (stx_head_sent < stx_head_len) {
         k = MBWB_ESPSPI_tryWrite((const u8 *)stx_head + stx_head_sent, stx_head_len - stx_head_sent);
@@ -769,7 +803,7 @@ static void stream_pump(void)
         stream_full[stx_buf] = false;
         stx_buf = -1;
         stream_sent++;
-        return;
+        return true;
     }
     if (k != 0U) stx_last = stopwatch_now();
     else if (stopwatch_now() - stx_last > 2U * SW_HZ) {
@@ -777,6 +811,28 @@ static void stream_pump(void)
         stream_full[stx_buf] = false;
         stx_buf = -1;
         stream_aborts++;
+    }
+    return k != 0U;
+}
+
+/* The TX FIFO holds 1 KB, which the ESP32 reads in ~0.5 ms (2 MB/s).  Filled
+ * once per main-loop pass (~5 ms), the stream got ~200 KB/s: 13 fps with
+ * 15 KB frames.  So keep refilling while the ESP32 keeps reading, for up to
+ * STREAM_PUMP_MS, and stop once it has read nothing for STREAM_IDLE_US. */
+#define STREAM_PUMP_MS      4U
+#define STREAM_IDLE_US      1000U
+
+static void stream_pump(void)
+{
+    const u32 t0 = stopwatch_now();
+    u32 moved_at = t0;
+    for (;;) {
+        const bool moved = stream_pump_once();
+        if (stx_buf < 0) return;            /* nothing (more) to send */
+        const u32 now = stopwatch_now();
+        if (moved) moved_at = now;
+        else if (now - moved_at > (SW_HZ / 1000000U) * STREAM_IDLE_US) return;
+        if (now - t0 > (SW_HZ / 1000U) * STREAM_PUMP_MS) return;
     }
 }
 
@@ -799,18 +855,28 @@ static void stream_finish(void)
 static bool jpg_hw;                     /* this bitstream has the encoder */
 static bool jpg_on;                     /* it encodes the camera for the stream */
 static u8   jpg_header[MBWB_CAM_JPEG_HEADER_BYTES];
+static u32  jpg_quality;                /* quality of jpg_header and the encoder's tables */
 static int  jpg_buf = -1;               /* buffer of the frame being read (-1: dropping it) */
 static u32  jpg_words;                  /* words of that frame read */
 static u32  jpg_len;                    /* its JPG_LEN once known, else 0 */
-static u32  jpg_frames, jpg_drops, jpg_bad;
+static u32  jpg_frames, jpg_drops, jpg_bad, jpg_resyncs;
+static void jpeg_stop(void);
 
 static bool stream_hw_jpeg(void) { return jpg_hw && (switches() & SW_RAW_STREAM) == 0U; }
 static int  stream_free_buffer(void);
-static int  cls_verdict;                /* the live CNN's last result (defined below) */
 
 static void jpeg_drain(void)
 {
     if (!jpg_on) return;
+    /* A frame finished while the 4-entry length queue was full (this loop
+     * away for > ~4 frames): its length is lost and every later frame would
+     * be split in the wrong place.  Restart the encoder (jpeg_control()
+     * starts it again on its next call) so the frames line up again. */
+    if ((MBWB_CAM_jpegStatus() & MBWB_CAM_JPG_STATUS_LOVF_MASK) != 0U) {
+        jpeg_stop();
+        jpg_resyncs++;
+        return;
+    }
     u32 scratch[64];
     for (int pass = 0; pass < 64; pass++) {
         /* words counted before JPG_LEN is checked all belong to the current frame */
@@ -839,7 +905,14 @@ static void jpeg_drain(void)
         if (jpg_len != 0U && jpg_words == ((jpg_len & MBWB_CAM_JPG_LEN_BYTES_MASK) + 3U) / 4U) {
             const u32 bytes = jpg_len & MBWB_CAM_JPG_LEN_BYTES_MASK;
             if ((jpg_len & MBWB_CAM_JPG_LEN_BAD_MASK) != 0U || bytes == 0U) {
+                /* After an output FIFO overflow the length still counts the
+                 * words the encoder dropped (jpeg_enc.sv), so this frame's
+                 * last words were really the next frame's first ones: restart
+                 * the encoder (jpeg_control() starts it again) to line up. */
                 jpg_bad++;
+                jpeg_stop();
+                jpg_resyncs++;
+                return;
             } else if (jpg_buf < 0) {
                 jpg_drops++;
             } else {
@@ -850,6 +923,7 @@ static void jpeg_drain(void)
                 stream_off_of[jpg_buf]  = JPG_OFF;
                 stream_len_of[jpg_buf]  = MBWB_CAM_JPEG_HEADER_BYTES + bytes + 2U;
                 stream_jpeg_of[jpg_buf] = true;
+                stream_q_of[jpg_buf]    = jpg_quality;
                 stream_cls_of[jpg_buf]  = cls_verdict;
                 stream_seq_of[jpg_buf]  = ++stream_seq;
                 stream_full[jpg_buf]    = true;
@@ -1516,15 +1590,34 @@ static void receive_image(u32 index, u32 label, u32 depth)
 /* ---------------- JPEG images (wb_esp_spi v2.2 hardware decoder) ---------------- */
 
 /* Read the stream header ("JPEG" + u32 length) from the RX FIFO; 0 if bad. */
+static u32 jpg_hdr_skips;                  /* frames found after skipping stale bytes */
 static u32 jpeg_header(u32 *got)
 {
-    u32 hdr[2];
-    if (!read_words_exact(hdr, 2U, RD_WORDS, got)) return 0U;
-    if (hdr[0] != JPEG_MAGIC || hdr[1] < 4U || hdr[1] > JPEG_MAX_BYTES) {
-        xil_printf("        bad JPEG header %08x %08x\r\n", (unsigned)hdr[0], (unsigned)hdr[1]);
-        return 0U;
+    /* Normally the magic is the first word.  After a failed frame the RX
+     * FIFO can still hold the rest of it: skip bytes up to the magic, so the
+     * link is back in step at this frame instead of failing every one after. */
+    u8 b[8];
+    u32 skipped = 0U;
+    if (!read_exact(b, 8U, got)) return 0U;
+    for (;;) {
+        const u32 magic = (u32)b[0] | ((u32)b[1] << 8) | ((u32)b[2] << 16) | ((u32)b[3] << 24);
+        const u32 len   = (u32)b[4] | ((u32)b[5] << 8) | ((u32)b[6] << 16) | ((u32)b[7] << 24);
+        if (magic == JPEG_MAGIC && len >= 4U && len <= JPEG_MAX_BYTES) {
+            if (skipped != 0U) {
+                *got -= skipped;                /* the receipt counts this frame only */
+                jpg_hdr_skips++;
+                xil_printf("        JPEG header found after %lu stale bytes\r\n", (unsigned long)skipped);
+            }
+            return len;
+        }
+        if (skipped >= JPEG_MAX_BYTES + 16U) {
+            xil_printf("        bad JPEG header %08x %08x\r\n", (unsigned)magic, (unsigned)len);
+            return 0U;
+        }
+        memmove(b, b + 1, 7U);
+        if (!read_exact(&b[7], 1U, got)) return 0U;
+        skipped++;
     }
-    return hdr[1];
 }
 
 /*
@@ -1753,13 +1846,16 @@ static void jpeg_classify(u32 index, u32 label, bool ok, u32 len, u32 got, u32 c
  * IMAGE) and is free for the next frame while the LCD draws.  No console
  * output per frame (10-30 frames a second).
  */
+static TickType_t video_last_tick;             /* last browser video frame */
 static void receive_video(u32 index, bool jpeg, bool pipeline)
 {
     u32 got = 0U, crc = 0U;
     bool ok = true;
     Str s;
 
-    frame = video_display_acquire(&video_display, pipeline);
+    /* A free buffer, never the frame waiting for its turn on the LCD (the
+     * display task paces browser video; see display_task). */
+    frame = video_display_acquire(&video_display, false);
     /* switches that apply to video: SPI width, caches, LCD clock */
     const u16 sw = switches();
     mode.sw     = sw & SW_MODES;
@@ -1776,6 +1872,12 @@ static void receive_video(u32 index, bool jpeg, bool pipeline)
     MBWB_ESPSPI_crcRestart();
     if (!jpeg) MBWB_ESPSPI_downscaleStart(cnn_ok, false);
 
+    /* Error flags left from earlier traffic (camera stream, an aborted frame)
+     * would fail this frame: clear them before the ESP32 starts sending. */
+    const u32 stale = MBWB_ESPSPI_getErrors();
+    if (stale != 0U) MBWB_ESPSPI_clearErrors(stale);
+    const char *why = "";
+
     stopwatch_init();
     const u32 t_start = stopwatch_now();
     set_link_status(STATUS_IDLE | STATUS_IMAGE | (mode.quad ? STATUS_QUAD : 0U));
@@ -1783,6 +1885,7 @@ static void receive_video(u32 index, bool jpeg, bool pipeline)
     if (jpeg) {
         const u32 len = jpeg_header(&got);
         ok = len != 0U;
+        if (!ok) why = " header";
         if (ok) {
             MBWB_ESPSPI_jpegStart(len, cnn_ok, true);
             for (u32 row = 0; row < IMG_H && ok; row++) {
@@ -1790,8 +1893,9 @@ static void receive_video(u32 index, bool jpeg, bool pipeline)
                 ok = read_words_exact((u32 *)&frame[row * IMG_W], IMG_W / 2U, RD_PIX565, &decoded);
                 taskYIELD();                        /* let the display task draw */
             }
-            if (ok) ok = jpeg_wait(len, cnn_ok);
-            if (ok) ok = MBWB_ESPSPI_jpegSize() == ((IMG_H << 16) | IMG_W);
+            if (!ok) why = " pixels";
+            if (ok) { ok = jpeg_wait(len, cnn_ok); if (!ok) why = " wait"; }
+            if (ok) { ok = MBWB_ESPSPI_jpegSize() == ((IMG_H << 16) | IMG_W); if (!ok) why = " size"; }
             got += MBWB_ESPSPI_jpegCount();
         }
         crc = jpeg_finish(len, &ok, &got);          /* padding, STATUS_IMAGE off */
@@ -1824,6 +1928,7 @@ static void receive_video(u32 index, bool jpeg, bool pipeline)
 
     const u32 errors = MBWB_ESPSPI_getErrors();
     if (errors != 0U) {
+        if (ok) why = " spi-errors";
         ok = false;
         MBWB_ESPSPI_clearErrors(errors);
     }
@@ -1844,8 +1949,8 @@ static void receive_video(u32 index, bool jpeg, bool pipeline)
     }
     if (!classified) {
         video_display_release(&video_display, frame);
-        xil_printf("[video %lu] %s frame failed%s\r\n", (unsigned long)index, jpeg ? "JPEG" : "RGB565",
-                   ok ? " (CNN)" : "");
+        xil_printf("[video %lu] %s frame failed%s%s (SPI errors 0x%x, stale 0x%x)\r\n", (unsigned long)index,
+                   jpeg ? "JPEG" : "RGB565", ok ? " (CNN)" : "", why, (unsigned)errors, (unsigned)stale);
         s_reset(&s);
         s_str(&s, jpeg ? "JPEG ERROR " : "VIDEO ERROR "); s_uint(&s, index); s_str(&s, "\r\n");
         reply(s.buf);
@@ -1853,7 +1958,7 @@ static void receive_video(u32 index, bool jpeg, bool pipeline)
     }
 
     const DisplayFrame job = { frame, (u8)(MBWB_CNN_Read(CNN_CLASS) & 3U),
-                               mode.lcd_fast ? LCD_CLKDIV : LCD_CLKDIV_SLOW };
+                               mode.lcd_fast ? LCD_CLKDIV : LCD_CLKDIV_SLOW, stopwatch_now() };
     video_display_submit(&video_display, &job);
     if (!pipeline) video_display_wait(&video_display);
     /* The display task owns the buffer now; answer so the next frame can come.
@@ -1872,6 +1977,7 @@ static void receive_video(u32 index, bool jpeg, bool pipeline)
     s_str(&s, " bytes crc32="); s_hex8(&s, crc);
     s_str(&s, "\r\n");
     reply(s.buf);
+    video_last_tick = xTaskGetTickCount();
 }
 
 /* ---------------- camera mode (SW15 up) ---------------- */
@@ -2201,12 +2307,57 @@ static void cv_render(void)
         s_reset(&s); s_int(&s, v);
         cv_text(px, CV_BAR_X + CV_BAR_W + 6U, y0, s.buf, win ? LCD_GOOD : LCD_TEXT);
     }
-    const DisplayFrame job = { px, CAM_JOB, cam_lcd_div() };
+    const DisplayFrame job = { px, CAM_JOB, cam_lcd_div(), 0U };
     video_display_submit(&video_display, &job);
 }
 
-/* Camera preview (CPU path) and browser video share a one-frame display
- * queue and the two RGB565 buffers.  Camera jobs have cls == CAM_JOB; a video
+/*
+ * Browser video plays out on a clock.  Frames reach the FPGA unevenly (Wi-Fi
+ * and the relay deliver them in bunches; the ESP32 queues them), so instead
+ * of drawing each one the moment it is decoded, the display task draws it
+ * one frame interval after the previous one.  The interval is the running
+ * average of the arrival intervals, 3% shorter while another frame already
+ * waits behind this one (12% with two) and 3% longer while none does: the
+ * queue settles at about one waiting frame, slack that covers a late frame
+ * for about one frame time of extra latency.  The wait sleeps whole RTOS
+ * ticks (to within 5 ms of the due time).  A pause over VIDEO_PACE_RESET_MS restarts the clock.
+ */
+#define VIDEO_PACE_RESET_MS 250U
+
+static void video_pace(const DisplayFrame *job)
+{
+    static u32 last_in, last_out, avg;      /* stopwatch counts */
+    static bool running;
+    const u32 reset = (SW_HZ / 1000U) * VIDEO_PACE_RESET_MS;
+    const u32 now = stopwatch_now();
+    if (!running || job->queued_at - last_in > reset) {
+        running = true;
+        avg = 0U;
+        last_in = job->queued_at;
+        last_out = now;
+        return;
+    }
+    const u32 d = job->queued_at - last_in;
+    last_in = job->queued_at;
+    avg = avg ? avg - avg / 8U + d / 8U : d;
+    const u32 waiting = video_display_waiting(&video_display);
+    const u32 interval = waiting >= 2U ? avg - avg / 8U : waiting ? avg - avg / 32U : avg + avg / 32U;
+    const u32 due = last_out + interval;
+    if ((s32)(due - now) <= 0 || due - now > reset) {   /* late: show now */
+        last_out = now;
+        return;
+    }
+    /* Sleep to the nearest RTOS tick (10 ms): within 5 ms of the due time.
+     * A finer wait (yielding until the stopwatch reaches it) took CPU turns
+     * from the task receiving the next frame and cost ~10% of the frame rate. */
+    const u32 tick = SW_HZ / configTICK_RATE_HZ;
+    const u32 ticks = (due - now + tick / 2U) / tick;
+    if (ticks > 0U) vTaskDelay((TickType_t)ticks);
+    last_out = due;
+}
+
+/* Camera preview (CPU path) and browser video share the display queue and
+ * the RGB565 buffers.  Camera jobs have cls == CAM_JOB; a video
  * job carries its class, and finishing it counts in USER[15:8]. */
 static void display_task(void *unused)
 {
@@ -2227,6 +2378,7 @@ static void display_task(void *unused)
                 MBWB_LCD_fillRect(0, LCD_BOTTOM_Y, LCD_W, LCD_PANEL_H, LCD_BG);
                 video_layout = true;
             }
+            video_pace(&job);
             video_display_draw(&job, LCD_IMG_X, LCD_IMG_Y, IMG_W, IMG_H);
             lcd_box(0, LCD_BOTTOM_Y + 24, LCD_W, 32, class_names[job.cls & 3U], LCD_TEXT, 2U);
             MBWB_LCD_waitIdle();
@@ -2429,9 +2581,13 @@ static int stream_free_buffer(void)
 static void jpeg_control(void)
 {
     const bool want = stream_wanted() && stream_hw_jpeg();
+    /* A new quality: stop (the frame being encoded is dropped; finished ones
+     * keep the header they were encoded with) and start with its tables. */
+    if (want && jpg_on && jpg_quality != stream_quality) jpeg_stop();
     if (want && !jpg_on) {
         MBWB_CAM_jpegReset();
-        MBWB_CAM_jpegSetup(STREAM_QUALITY, jpg_header);
+        jpg_quality = stream_quality;
+        MBWB_CAM_jpegSetup(jpg_quality, jpg_header);
         jpg_buf = -1;
         jpg_words = jpg_len = 0U;
         MBWB_CAM_jpegStart(true);
@@ -2464,7 +2620,7 @@ static void stream_capture(int b)
         }
         status = MBWB_CAM_getStatus();
         if ((status & MBWB_CAM_STATUS_CAP_DONE_MASK) != 0U && MBWB_CAM_pixelLevel() == 0U) break;
-        if (n == 0U) stream_pump();
+        if (n == 0U) (void)stream_pump_once();   /* one step: the camera FIFO must not wait */
         cam_pending_buttons |= buttons_pressed();
     } while ((xTaskGetTickCount() - start) < pdMS_TO_TICKS(CAM_CAPTURE_MS));
     MBWB_CAM_captureCancel();
@@ -2546,7 +2702,7 @@ static void cam_preview(void)
         count == IMG_W * IMG_H && MBWB_CAM_pixelLevel() == 0U) {
         cam_cap_clocks += stopwatch_now() - t0;
         cam_cap_ok++;
-        const DisplayFrame job = { pixels, CAM_JOB, cam_lcd_div() };
+        const DisplayFrame job = { pixels, CAM_JOB, cam_lcd_div(), 0U };
         video_display_submit(&video_display, &job);
     } else {
         cam_cap_bad++;
@@ -3069,7 +3225,7 @@ static void test_state(void)
                       (rgb_now & 0xFF0000U) ? "red" : "?";
     xil_printf("@state mode=%s sw=%04x zoom=%lu max=%lu lcd=%s fps10=%lu view=%s cls=%s rate10=%lu "
                "res=%lu fail=%lu stream=%s viewers=%ld shown=%ld rgb=%s seq=%lu sent=%lu abort=%lu "
-               "capbad=%lu shots=%lu recov=%lu redo=%lu tp=%u cnn=%u jpg=%s jframes=%lu jdrop=%lu jbad=%lu\r\n",
+               "capbad=%lu shots=%lu recov=%lu redo=%lu tp=%u cnn=%u jpg=%s jq=%lu jframes=%lu jdrop=%lu jbad=%lu jresync=%lu\r\n",
                st, (unsigned)switches(), (unsigned long)cam_zoom, (unsigned long)cam_max_zoom(),
                cam_lcd_mhz(), (unsigned long)cam_fps10, cv_on ? "cnn" : "camera", cls,
                (unsigned long)cls_rate10, (unsigned long)cls_results, (unsigned long)cls_fails,
@@ -3078,7 +3234,8 @@ static void test_state(void)
                (unsigned long)stream_aborts, (unsigned long)stream_cap_bad, (unsigned long)cam_shots,
                (unsigned long)cam_recoveries, (unsigned long)cam_wake_redo, cam_tp ? 1U : 0U, cnn_ok ? 1U : 0U,
                !jpg_hw ? "none" : jpg_on ? "on" : stream_hw_jpeg() ? "ready" : "raw",
-               (unsigned long)jpg_frames, (unsigned long)jpg_drops, (unsigned long)jpg_bad);
+               (unsigned long)stream_quality, (unsigned long)jpg_frames, (unsigned long)jpg_drops, (unsigned long)jpg_bad,
+               (unsigned long)jpg_resyncs);
 }
 
 static void test_command(const char *c)
@@ -3218,6 +3375,8 @@ static void image_task(void *unused)
                 if (mailbox & MBOX_STREAM_COUNT) {
                     stream_viewers = (s32)(mailbox & 0xFFFFU);
                     stream_req     = stream_viewers > 0;    /* 0: the last viewer left */
+                    const u32 q = MBOX_STREAM_QUALITY(mailbox);
+                    if (q >= 1U && q <= 100U) stream_quality = q; /* 0: older ESP32 firmware */
                 } else {
                     stream_viewers = -1;                    /* older ESP32 firmware */
                     stream_req     = true;
@@ -3282,7 +3441,10 @@ static void image_task(void *unused)
             MBWB_ESPSPI_clearErrors(errors);
         }
 
-        if (stx_buf >= 0 || jpg_on || (stream_wanted() && stream_free_buffer() >= 0)) taskYIELD();   /* streaming: no 10 ms sleep */
+        /* Streaming, or browser video in the last 0.5 s: no 10 ms sleep (it
+         * delayed each video mailbox by ~5 ms on average). */
+        if (stx_buf >= 0 || jpg_on || (stream_wanted() && stream_free_buffer() >= 0) ||
+            (xTaskGetTickCount() - video_last_tick) < pdMS_TO_TICKS(500)) taskYIELD();
         else if (n == 0U) vTaskDelay(1);
     }
 }
@@ -3379,7 +3541,8 @@ int main(void)
     /* CNN interrupt off until the handler is installed. */
     MBWB_CNN_Write(CNN_IRQ_ENABLE, 0U);
     MBWB_CNN_Write(CNN_IRQ_STATUS, 3U);
-    if (!video_display_init(&video_display, frames[0], frames[1])) return 1;
+    u16 *const buffers[DISPLAY_FRAMES] = { frames[0], frames[1], frames[2], frames[3] };
+    if (!video_display_init_n(&video_display, buffers, DISPLAY_FRAMES, DISPLAY_WAITING)) return 1;
     if (xTaskCreate(display_task, "display", 1024, NULL, tskIDLE_PRIORITY + 2, NULL) != pdPASS ||
         xTaskCreate(image_task, "image", 1024, NULL, tskIDLE_PRIORITY + 2, NULL) != pdPASS) return 1;
     vTaskStartScheduler();

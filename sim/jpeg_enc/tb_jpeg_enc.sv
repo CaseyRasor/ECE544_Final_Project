@@ -44,20 +44,25 @@ module tb_jpeg_enc;
     logic [15:0] qt [0:127];
     logic [7:0]  exp_b [$];
     int          line_clks = 11600, pix_clks = 8;
+    int          stall_clks = 0;	// +stall_clks=N: no reads for the first N clocks (output FIFO overflows)
+    int          clk_n = 0;
     int          errors = 0;
 
     // CPU side: pop words whenever valid, with random pauses
     logic [7:0] got [$];
     int         lens [$];
     int         bads = 0;
+    bit         bad_of [$];
     always @(posedge clk) begin
         rd <= 1'b0;
-        if (rd_valid && !rd && ($urandom % 4 != 0)) begin
+        clk_n++;
+        if (rd_valid && !rd && clk_n > stall_clks && ($urandom % 4 != 0)) begin
             rd <= 1'b1;
             for (int i = 0; i < 4; i++) got.push_back(rd_data[8*i +: 8]);
         end
         if (done) begin
             lens.push_back(len);
+            bad_of.push_back(bad);
             if (bad) bads++;
             $display("[%0t] frame done: %0d bytes%s", $time, len, bad ? " BAD" : "");
         end
@@ -94,6 +99,7 @@ module tb_jpeg_enc;
         $fclose(fd);
         void'($value$plusargs("line_clks=%d", line_clks));
         void'($value$plusargs("pix_clks=%d", pix_clks));
+        void'($value$plusargs("stall_clks=%d", stall_clks));
         $display("expected scan: %0d bytes; line %0d clocks, pixel %0d clocks", exp_b.size(), line_clks, pix_clks);
 
         repeat (10) @(posedge clk);
@@ -118,6 +124,15 @@ module tb_jpeg_enc;
             int pos = 0;
             for (int f = 0; f < lens.size(); f++) begin
                 int n = lens[f], bad_bytes = 0;
+                if (n % 4 != 0 && n != exp_b.size()) begin
+                    $error("frame %0d: length %0d is not whole words", f, n); errors++;
+                end
+                if (bad_of[f]) begin
+                    // dropped by software: only its word count must match the FIFO
+                    $display("frame %0d: BAD, %0d words", f, n / 4);
+                    pos += (n + 3) / 4 * 4;
+                    continue;
+                end
                 if (n != exp_b.size()) begin
                     $error("frame %0d: %0d bytes, expected %0d", f, n, exp_b.size());
                     errors++;
@@ -140,7 +155,10 @@ module tb_jpeg_enc;
                 end
                 pos += (n + 3) / 4 * 4;
             end
-            if (bads) begin $error("%0d frames flagged bad", bads); errors += bads; end
+            if (stall_clks == 0 && bads) begin $error("%0d frames flagged bad", bads); errors += bads; end
+            if (stall_clks != 0 && (bads == 0 || bads == lens.size())) begin
+                $error("stall test: %0d of %0d frames bad (want some, not all)", bads, lens.size()); errors++;
+            end
             if (got.size() != pos) begin
                 $error("%0d words read, frames account for %0d bytes", got.size() / 4, pos); errors++;
             end

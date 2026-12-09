@@ -75,6 +75,7 @@ static u32 cam_frames_rx, cam_frames_bad, bin_left, bin_count;
 /* "CAMJPEG <seq> <bytes> <class> <quality>": SOI, the 605-byte header ending
  * in SOS, the model encoder's scan (bytes counting up, 1500..2399 of them), EOI */
 static u32 cam_jpegs_rx, cam_jpegs_bad, jbin_left, jbin_total, jbin_n;
+static u32 cam_jpegs_q30, jbin_quality;   /* good frames labelled quality 30 (viewer's choice) */
 static u8  jbin_prev;
 static int jbin_bad;
 static int bin_hi = -1, bin_bad;
@@ -95,6 +96,7 @@ static void tx_byte(u8 c)
             cam_jpegs_rx++;
             const u32 scan = jbin_total - 607U;
             if (jbin_bad || scan < 1500U || scan >= 2400U) cam_jpegs_bad++;
+            else if (jbin_quality == 30U) cam_jpegs_q30++;
         }
         return;
     }
@@ -120,7 +122,9 @@ static void tx_byte(u8 c)
             bin_left = bytes; bin_count = 0; bin_bad = 0; bin_hi = -1;
         }
         if (sscanf(tx_line, "CAMJPEG %u %u %15s %u", &seq, &bytes, label, &quality) == 4 && bytes > 607U) {
-            jbin_left = jbin_total = bytes; jbin_n = 0; jbin_bad = (quality != 60U);
+            /* 70 by default, 30 once the jstream scenario's viewer asks for it */
+            jbin_left = jbin_total = bytes; jbin_n = 0; jbin_quality = quality;
+            jbin_bad = (quality != 70U && quality != 30U);
         }
         tx_line_n = 0;
     } else if (tx_line_n + 1 < sizeof tx_line) {
@@ -232,6 +236,7 @@ static void lcd_freeze(void) { lcd_acc = lcd_frames_now(); lcd_stall = 1; }
  * FIFO a frame time after it starts; frame 3 comes out flagged bad. */
 static int    jpg_present;
 static u32    jm_ctrl, jm_qwrites, jm_frames, jm_sticky;
+static u32    jm_dc_rcp;                 /* luma DC entry of the last tables (q70: 6554, q30: 2427) */
 static double jm_next = -1;
 static u32    jm_fifo[1024], jm_head, jm_n, jm_lq[4], jm_lq_n, jm_overflows;
 static void jm_frame(void)
@@ -500,6 +505,7 @@ void model_out32(UINTPTR a, u32 v)
                 jm_sticky &= ~(v & 0x70000U);
             } else {
                 CHECK(((v >> 16) & 0x7FU) < 128U && (v & 0xFFFFU) != 0U, "JPG_QTAB %08x", v);
+                if (((v >> 16) & 0x7FU) == 0U) jm_dc_rcp = v & 0xFFFFU;
                 jm_qwrites++;
             }
             return;
@@ -543,16 +549,23 @@ void vTaskStartScheduler(void) { task_fn(NULL); }
 /* The host model consumes each submitted preview immediately. Target
  * scheduling and overlapping LCD output are exercised on the FPGA. */
 struct HostQueue {
-    u16 *pixels[2];
+    u16 *pixels[8];                  /* free frame buffers (video_display_init_n: up to 8) */
     unsigned count;
 };
 static struct HostQueue free_frames, display_frames;
 static u32 cv_pictures;              /* CNN-view pictures (SW4) */
 
+/* The free-buffer queue holds pointers, the display queue DisplayFrames. */
 QueueHandle_t xQueueCreate(UBaseType_t length, UBaseType_t size)
 {
-    (void)size;
-    return length == 2U ? &free_frames : &display_frames;
+    CHECK(length <= 8U, "more frame buffers than the model holds: %u", (unsigned)length);
+    return size == sizeof(u16 *) ? &free_frames : &display_frames;
+}
+
+/* Submitted frames are consumed at once, so none ever waits for display. */
+UBaseType_t uxQueueMessagesWaiting(QueueHandle_t queue)
+{
+    return queue == &display_frames ? 0U : queue->count;
 }
 
 BaseType_t xQueueReceive(QueueHandle_t queue, void *item, TickType_t wait)
@@ -560,7 +573,7 @@ BaseType_t xQueueReceive(QueueHandle_t queue, void *item, TickType_t wait)
     (void)wait;
     if (!queue->count) return pdFALSE;
     *(u16 **)item = queue->pixels[0];
-    queue->pixels[0] = queue->pixels[1];
+    for (unsigned i = 1; i < queue->count; i++) queue->pixels[i - 1] = queue->pixels[i];
     queue->count--;
     return pdPASS;
 }
@@ -592,7 +605,7 @@ BaseType_t xQueueSend(QueueHandle_t queue, const void *item, TickType_t wait)
         preview_frames++;
         xQueueSend(&free_frames, &job->pixels, 0);
     } else {
-        CHECK(queue->count < 2U, "display buffer released twice");
+        CHECK(queue->count < 8U, "display buffer released twice");
         queue->pixels[queue->count++] = *(u16 *const *)item;
     }
     return pdPASS;
@@ -869,7 +882,9 @@ static void j_watch_chk(void)
 {
     printf("  jstream: %u JPEGs to the ESP32, %u bad, %u encoded, %u raw frames, %u table writes, %u overflows\n",
            cam_jpegs_rx, cam_jpegs_bad, jm_frames, cam_frames_rx, jm_qwrites, jm_overflows);
-    CHECK(jm_ctrl == 1U && jm_qwrites == 128U, "encoder: ctrl %u, %u table writes", jm_ctrl, jm_qwrites);
+    /* 128 table writes per encoder start; the bad frame restarts it (resync) */
+    CHECK(jm_ctrl == 1U && jm_qwrites >= 128U && jm_qwrites % 128U == 0U && jm_dc_rcp == 6554U,
+          "encoder: ctrl %u, %u table writes, DC %u", jm_ctrl, jm_qwrites, jm_dc_rcp);
     CHECK(cam_jpegs_rx >= 10 && cam_jpegs_bad == 0, "%u JPEGs to the ESP32, %u bad", cam_jpegs_rx, cam_jpegs_bad);
     CHECK(cam_frames_rx == 0, "raw frames sent in JPEG mode (%u)", cam_frames_rx);
     CHECK(jm_overflows == 0, "the app let the encoder FIFO overflow %u times", jm_overflows);
@@ -877,8 +892,12 @@ static void j_watch_chk(void)
     CHECK(said("[live]"), "live classification stopped while streaming");
     con_send("@state\n");
 }
-static void j_state_chk(void)  { CHECK(said("jpg=on") && said("jbad=1\r"), "@state: jpg=on, jbad=1"); }
-static void j_raw(void)        { sw |= 0x0020U; j_n0 = cam_jpegs_rx; j_raw0 = cam_frames_rx; s_keep(); }
+static void j_state_chk(void)
+{
+    CHECK(said("jpg=on jq=70 ") && said("jbad=1 jresync=1\r"), "@state: jpg=on jq=70, jbad=1 jresync=1");
+}
+static u32 j_qw0;
+static void j_raw(void)        { sw |= 0x0020U; j_n0 = cam_jpegs_rx; j_raw0 = cam_frames_rx; j_qw0 = jm_qwrites; s_keep(); }
 static void j_raw_chk(void)
 {
     CHECK(jm_ctrl == 0U, "encoder still on with SW5 up");
@@ -889,10 +908,23 @@ static void j_raw_chk(void)
 static void j_jpeg(void)       { sw &= ~0x0020U; j_n0 = cam_jpegs_rx; s_keep(); }
 static void j_jpeg_chk(void)
 {
-    CHECK(jm_ctrl == 1U && jm_qwrites == 256U, "encoder not restarted (ctrl %u, %u table writes)", jm_ctrl, jm_qwrites);
+    CHECK(jm_ctrl == 1U && jm_qwrites > j_qw0 && jm_qwrites % 128U == 0U,
+          "encoder not restarted (ctrl %u, %u table writes)", jm_ctrl, jm_qwrites);
     CHECK(cam_jpegs_rx >= j_n0 + 5U && cam_jpegs_bad == 0, "JPEGs after SW5 down: %u (%u bad)",
           cam_jpegs_rx - j_n0, cam_jpegs_bad);
 }
+/* a viewer sets the stream quality to 30: keep-alive 0x048QNNNN, Q = 30, 1 viewer */
+static u32 j_q0;
+static void j_q30(void)        { esp_mbox = 0x04800000U | (30U << 16) | 1U; esp_mbox_new = 1; }
+static void j_q30_start(void)  { j_q30(); j_q0 = cam_jpegs_q30; }
+static void j_q30_chk(void)
+{
+    CHECK(jm_ctrl == 1U && jm_dc_rcp == 2427U, "quality 30: encoder ctrl %u, DC %u (want 2427)", jm_ctrl, jm_dc_rcp);
+    CHECK(cam_jpegs_q30 >= j_q0 + 5U && cam_jpegs_bad == 0, "quality 30: %u frames (%u bad)",
+          cam_jpegs_q30 - j_q0, cam_jpegs_bad);
+    con_send("@state\n");
+}
+static void j_q30_state_chk(void) { CHECK(said("jq=30 "), "@state: jq=30"); }
 static void j_leave_chk(void)
 {
     CHECK(jm_ctrl == 0U, "encoder on after camera mode");
@@ -903,9 +935,10 @@ static const Step scen_jstream[] = {
     { 1600, s_keep }, { 2100, s_keep }, { 2600, s_keep }, { 3100, s_keep }, { 3500, j_watch_chk },
     { 3600, j_state_chk }, { 3650, j_raw }, { 4100, s_keep }, { 4600, s_keep }, { 5000, j_raw_chk },
     { 5100, j_jpeg }, { 5600, s_keep }, { 6100, s_keep }, { 6400, j_jpeg_chk },
-    { 6500, s_keep }, { 6600, a_leave }, { 7100, j_leave_chk },
-    { 7300, a_wifi_img }, { 11300, s_img_chk },
-    { 11800, finish },
+    { 6450, j_q30_start }, { 6950, j_q30 }, { 7400, j_q30_chk }, { 7450, j_q30_state_chk },
+    { 7500, s_keep }, { 7600, a_leave }, { 8100, j_leave_chk },
+    { 8300, a_wifi_img }, { 12300, s_img_chk },
+    { 12800, finish },
 };
 
 /* ---------------- scenario: CNN view (SW4) through the board-test console ---------------- */

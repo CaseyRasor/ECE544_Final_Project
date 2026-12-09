@@ -28,7 +28,8 @@
  * A frame is bad (o_bad with o_done) if a strip buffer was still in use when
  * the camera started refilling it, the output FIFO overflowed, or the frame
  * was cut short (the encoder then stops it at once).  Software drops it:
- * o_len is then a multiple of 4 covering every word pushed for that frame.
+ * o_len is then 4 x the words really pushed for that frame (o_done comes two
+ * clocks after the frame's last write, once that write is in).
  *
  * Fixed point: pass 1 R = round(sum C * (p - 128) / 2^11) (2 fraction bits),
  * pass 2 F = round(sum C * R / 2^15), C = round(8192 * c(u)/2 * cos(...)),
@@ -699,6 +700,9 @@ module jpeg_enc
     logic [23:0] fr_len;		// bytes of this frame so far
     logic        fr_ovf;
     logic        fr_bad_any;
+    logic [21:0] fr_words;		// words of this frame written into the FIFO
+    logic [1:0]  fin;			// frame end: reported 2 clocks later, once its last writes are in
+    logic        fin_bad;		// ... and it was cut short
 
     assign pk_ready = e1_v && (pk_n < 6'd8) && !pk_stuff && !pk_flushing;
 
@@ -711,6 +715,7 @@ module jpeg_enc
             pk_acc <= '0; pk_n <= '0; pk_stuff <= 1'b0; pk_flushing <= 1'b0;
             wd <= '0; wd_n <= '0; fr_len <= '0; fr_ovf <= 1'b0; fr_bad_any <= 1'b0;
             o_bad <= 1'b0; o_len <= '0;
+            fin <= '0; fin_bad <= 1'b0;
         end
         else if (abort) begin
             // drop the rest of the frame: report what was pushed (whole words)
@@ -719,13 +724,9 @@ module jpeg_enc
                 f_wr  <= !f_full;
                 f_din <= wd;
             end
-            o_done     <= 1'b1;
-            o_bad      <= 1'b1;
-            o_len      <= ((fr_len + 24'd3) >> 2) << 2;
-            wd_n       <= '0;
-            fr_len     <= '0;
-            fr_ovf     <= 1'b0;
-            fr_bad_any <= 1'b0;
+            wd_n    <= '0;
+            fin     <= 2'd2;
+            fin_bad <= 1'b1;
         end
         else begin
             // one byte out per clock
@@ -760,13 +761,23 @@ module jpeg_enc
                         f_din <= wd;
                         wd_n  <= '0;
                     end
-                    o_done        <= 1'b1;
-                    o_bad         <= fr_ovf || fr_bad_any || (wd_n != 2'd0 && f_full);
-                    o_len         <= fr_len;
-                    fr_len        <= '0;
-                    fr_ovf        <= 1'b0;
-                    fr_bad_any    <= 1'b0;
+                    fin           <= 2'd2;
+                    fin_bad       <= 1'b0;
                     pk_flush_done <= 1'b1;
+                end
+            end
+            // Report the frame.  A bad one's length is the words really
+            // written (an overflow drops words, a cut-short frame stops early),
+            // so software reading o_len / 4 words stays in step with the FIFO.
+            if (fin != 2'd0) begin
+                fin <= fin - 2'd1;
+                if (fin == 2'd1) begin
+                    o_done     <= 1'b1;
+                    o_bad      <= fin_bad || fr_ovf || fr_bad_any;
+                    o_len      <= (fin_bad || fr_ovf || fr_bad_any) ? {fr_words, 2'b00} : fr_len;
+                    fr_len     <= '0;
+                    fr_ovf     <= 1'b0;
+                    fr_bad_any <= 1'b0;
                 end
             end
             if (pk_flush_req) pk_flushing <= 1'b1;
@@ -805,6 +816,11 @@ module jpeg_enc
         .o_empty (f_empty),
         .o_level (f_level)
     );
+
+    always_ff @(posedge i_clk) begin
+        if (i_rst || (fin == 2'd1 && !abort)) fr_words <= '0;
+        else if (f_wr && !f_full)            fr_words <= fr_words + 22'd1;
+    end
 
     // first-word-fall-through stage, so a bus read returns the word at once
     assign of_rd = !f_empty && !f_fetch && (!o_rd_valid || (i_rd && o_rd_valid));
