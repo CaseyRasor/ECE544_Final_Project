@@ -135,6 +135,14 @@ live CNN ran.
   boards are USB 2.0 devices. Windows does not measure per-port current;
   use an inline USB meter, or the barrel jack (JP3) if the Nexys browns out.
 
+## 7. Software vs hardware CNN, measured
+
+`final_application` with SW0 up, one photo (dog, PASS), console on COM12:
+
+- Software CNN on the MicroBlaze: **3,144.7 ms** (input LUT 9.3, first conv 238.4, depthwise 992.1, pointwise 1,903.8, pool + FC 1.1 ms).
+- Hardware CNN: 116,974 cycles = **0.78 ms**, the same count as the RTL simulation. The console reports the hardware 3,945x faster.
+- Scores identical (`-18 -25 65 22`).
+
 ## Open
 
 - Uploader changes (70% default, README) are uncommitted in the submodule:

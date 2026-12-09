@@ -22,7 +22,7 @@ A MicroBlaze system on a **Nexys A7-100T** with custom Wishbone peripherals:
 **Hardware facts**
 
 - **Program memory is the board's 128 MB DDR2** (MIG, `0x8800_0000`) with 8 KB I/D caches. The 32 KB local BRAM holds only the vectors, or the flash bootloader.
-- **128×128 CNN** (MobileNetV1-0.25, seed 7) on a 16-lane × 8-pixel core (128 MACs in DSP48s) with its own 150 MHz clock behind `wb_cnn_cdc`: 116,974 cycles = **0.78 ms** per inference (RTL simulation; the eight-lane core took 11.2 ms).
+- **128×128 CNN** (MobileNetV1-0.25, seed 7) on a 16-lane × 8-pixel core (128 MACs in DSP48s) with its own 150 MHz clock behind `wb_cnn_cdc`: 116,974 cycles = **0.78 ms** per inference (same count in RTL simulation and on the board; the eight-lane core took 11.2 ms). The same network in C on the MicroBlaze takes **3,145 ms** (measured on the board 2026-12-09, identical scores).
 - **Current bitstream** (2026-12-06 22:05, with the `jpeg_enc.sv` FIFO-overflow fix; the copy in `ddr2_final_platform/hw` and `mbc_wb_nexys4DDR.xsa` is identical): timing met, **WNS +0.129 ns**, WHS +0.016 ns. The worst path is inside the CNN core on its 150 MHz clock. The build before it (first one with the encoder) had WNS +0.001 ns.
 
 | Resource (xc7a100t) | Used | Available | % |
@@ -61,7 +61,7 @@ A MicroBlaze system on a **Nexys A7-100T** with custom Wishbone peripherals:
 | Image on the LCD | 67 ms | Drawn from the frame buffer while the CNN runs (25 MHz LCD SPI) |
 | Result on screen | ~180 ms | After the image is drawn, the console report and the result text (~60 ms) |
 
-The Wi-Fi upload from the browser to the ESP32 comes before these FPGA timings. The uploader page and ESP32 serial log report it separately. The same CNN in software on an ESP32-S3 took 14.9 ms against these 2.8 ms (64x64 model). For the 128x128 model, the ESP32-S3 takes 32.3 ms on both cores, against 0.78 ms for the current 16×8 FPGA core (11.2 ms for the old 8-lane core; both are simulated cycle counts); see `PlatformIO/ESP32-standalone-cnn`.
+The Wi-Fi upload from the browser to the ESP32 comes before these FPGA timings. The uploader page and ESP32 serial log report it separately. The same CNN in software on an ESP32-S3 took 14.9 ms against these 2.8 ms (64x64 model). For the 128x128 model, the ESP32-S3 takes 32.3 ms on both cores, against 0.78 ms for the current 16×8 FPGA core (measured on the board; 11.2 ms for the old 8-lane core, simulated); see `PlatformIO/ESP32-standalone-cnn`.
 
 ## Repository layout
 
@@ -455,7 +455,6 @@ The CNN's own testbench (`Verilog-MobileNet/sim/run.ps1`) loads every second fra
 - **Leaked Wi-Fi credentials** were scrubbed from `lcd_speedup` (2026-12-09, see the session log), but GitHub still serves the old commits by hash until GitHub Support purges them. Never commit `secrets.h`: the root `.gitignore` now ignores `secrets.*` everywhere.
 - **Website → FPGA video tops out at ~18.5 fps:** the FPGA receives a frame, then classifies and acknowledges it, one at a time. Overlapping the CNN with the next frame's SPI receive (or sending the receipt before the CNN) would raise it.
 - **Relay link drops about once per board-test run** with no `[cloud] disconnected` log (suspect the outbox-overflow / receipt path in `CloudCamera.cpp`). Frames left after a dead session keep the ESP32 "in use" until they drain. A heap assert (`multi_heap_free ... head != NULL`) was seen once during a disconnect; temporary heap/TLS-wait logging is still in the firmware.
-- **Software CNN time on the board** and the speedup over the accelerator (SW0 prints both) still to be recorded; the 16×8 CNN's 0.78 ms is from simulation.
 - **JPEG accuracy:** compare classes and scores at quality 95 and at low quality against raw uploads of the same photos.
 - **Flash boot on a cold power-on:** earlier, a power cycle left a blank screen until PROG. Retest with the 2026-12-03 bootloader fix. See *Troubleshooting* in [docs/flash-boot.md](docs/flash-boot.md).
 - **No room to grow:** BRAM 98.5%, DSP 95.8%, slices 95%; timing slack +0.129 ns on the CNN clock.

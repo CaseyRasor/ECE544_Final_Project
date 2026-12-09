@@ -13,8 +13,8 @@ flowchart LR
   esp["ESP32-S3<br/>Wi-Fi to SPI bridge"]
   subgraph board["Nexys A7-100T"]
     fpga["FPGA<br/>MicroBlaze + CNN + JPEG codec"]
-    ddr["DDR2 128 MB"]
-    flash["QSPI flash<br/>boot image"]
+    ddr["DDR2 128 MB<br/>MicroBlaze app runs here"]
+    flash["QSPI flash<br/>boot image, copied to DDR2"]
   end
   lcd["ST7796S LCD"]
   cam["OV5640 camera"]
@@ -36,7 +36,7 @@ flowchart LR
 
 - **Up:** browser JPEG → relay → ESP32 → FPGA: classified and drawn, ~18.5 fps.
 - **Down:** camera → FPGA JPEG encoder → ESP32 → relay → up to 20 viewers, ~26 fps.
-- **Standalone:** boots from QSPI flash, so no PC is needed.
+- **Standalone:** boots from QSPI flash; the app is copied to DDR2 and runs from there, not from on-chip BRAM.
 
 ## L1: inside the FPGA
 
@@ -56,9 +56,10 @@ flowchart TB
   bridge --> wb[["Wishbone: wb_mux, 8 regions, 100 MHz"]]
 
   subgraph cam["wb_camera"]
-    dvp["cam_dvp_rx"] --> pfifo["pixel FIFO 4 KB"]
+    dvp["cam_dvp_rx"]
     sccb["cam_sccb"]
     enc["jpeg_enc"]
+    pfifo["pixel FIFO 4 KB<br/>CPU capture read"]
   end
   subgraph esp["wb_esp_spi"]
     slave["SPI slave, quad"] --> fifo["FIFOs + CRC-32"] --> dec["JPEG decoder"] --> ds["downscale 320→128"]
@@ -66,13 +67,15 @@ flowchart TB
   subgraph cnnd["150 MHz domain"]
     cnn["wb_cnn: MobileNetV1-0.25 int8<br/>16 lanes × 8 px, 0.78 ms"]
   end
-  lcdc["wb_lcd: FIFO + SPI engine"]
+  lcdc["wb_lcd: LCD FIFO + SPI engine"]
   bio["wb_boardio, wb_sevenseg"]
 
   wb --- cam & esp & lcdc & bio
   wb ---|wb_cnn_cdc| cnn
-  pfifo ==>|live view| lcdc
-  pfifo ==>|frames to CNN| ds
+  dvp ==> enc
+  dvp --> pfifo
+  dvp ==>|live view| lcdc
+  dvp ==>|frames to CNN| ds
   ds ==>|128×128 input| cnn
 ```
 
