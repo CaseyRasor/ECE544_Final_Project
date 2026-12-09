@@ -1,0 +1,701 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MobileNet Dataflow Comparison</title>
+<meta name="claude:search" content="An intro slide on what a MobileNet is, plus block diagrams of an int8 MobileNetV1-0.25 image classifier running on an 8-lane FPGA engine, compared layer by layer with a standard CNN of the same shape. Shows a standard 3×3 convolution against depthwise plus pointwise, a worked edge-detection filter example, a slide on pooling, fully connected and softmax versus argmax, a board controls reference, a comparison with the official MobileNetV1 checkpoints, the depthwise-separable block, the hardware MAC lane datapath, the ping-pong activation buffers and the end-to-end image path, with MAC and parameter counts. A technical architecture comparison sheet.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700;800&display=swap">
+<style>
+/* VOICE work: a technical comparison for a course report, dense and exact
+   IDEA an engineering datasheet's block-diagram page: same skeleton drawn three times
+   PICTURE three aligned layer stacks (standard CNN, MobileNetV1, ours) with MACs per row
+   COLOUR fixed dark ground #1B212C / ink #e9edf1, yellow slab on the key figure, op colours: red std conv, amber depthwise, blue pointwise, slate int8 steps
+   TYPE Manrope 800 titles + Manrope text
+   LAYOUT finding and figures on top, then the comparison figure full width; later figures in bands, stacking under 600px */
+:root{color-scheme:dark;--bg:#1B212C;--ink:#e9edf1;--mut:#a3afbc;--rule:#343e4d;--panel:#232b38;--yel:#ffd84a;
+--std:light-dark(#fbd9d2,#4b211b);--stdl:light-dark(#c2381f,#ff8f7a);--dw:light-dark(#fdedb5,#3e3311);--dwl:light-dark(#a87400,#f3c44b);--pw:light-dark(#d6e4fa,#17294a);--pwl:light-dark(#1f5bb8,#8db4f5);--q:light-dark(#e6eaef,#252f39);--ql:light-dark(#4a5866,#aab6c2)}
+:root[data-theme=light]{color-scheme:dark}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:24px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Manrope,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(24px,3.5vw,52px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.band+.band{border-top:1px solid var(--rule)}
+h1{font-size:clamp(32px,4.4vw,48px);line-height:1.05;letter-spacing:-.02em;font-weight:800;margin:0 0 14px;text-wrap:balance;max-width:22ch}
+h2{font-size:clamp(22px,2.4vw,28px);line-height:1.15;letter-spacing:-.01em;font-weight:800;margin:0 0 10px;text-wrap:balance}
+p{margin:0 0 12px;max-width:70ch}
+.lede{font-size:17px;color:var(--mut)}
+.mut{color:var(--mut)}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(13em,1fr));gap:0;margin:22px 0 18px;border-top:1px solid var(--rule);border-bottom:1px solid var(--rule)}
+.kf{padding:14px 16px 12px}
+.kf+.kf{border-left:1px solid var(--rule)}
+.kf b{display:block;font-size:clamp(26px,3vw,34px);line-height:1.1;font-weight:800;white-space:nowrap}
+.kf span{font-size:14px;color:var(--mut)}
+.kf.hot{background:var(--yel);color:#101418}
+.kf.hot span{color:#3b3a30}
+.legend{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:14px;margin:0}
+.legend i{display:inline-block;width:14px;height:14px;border-radius:3px;vertical-align:-2px;margin-right:6px;border:1.5px solid}
+nav.scroll{display:flex;gap:6px;flex-wrap:nowrap;overflow-x:auto;padding:10px max(5vw,16px);border-top:1px solid var(--rule);border-bottom:1px solid var(--rule);background:var(--panel)}
+nav a{flex:none;color:var(--ink);text-decoration:none;font-weight:600;font-size:14px;padding:10px 12px;border-radius:6px;min-height:44px;display:inline-flex;align-items:center}
+nav a:hover,nav a:focus-visible{background:var(--q);outline:2px solid var(--pwl);outline-offset:-2px}
+figure{margin:18px 0 8px}
+figcaption{font-size:14px;color:var(--mut);margin-top:10px;max-width:90ch}
+.scroll{overflow-x:auto}
+.scroll>svg{display:block;width:100%;min-width:880px;height:auto}
+.slide{max-width:1280px}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;align-items:start}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px;align-items:start}
+.card{border:1px solid var(--rule);border-radius:8px;padding:14px 12px 10px;background:var(--bg)}
+.card.ours{background:var(--panel)}
+.card h3{font-size:16px;margin:0 0 2px;font-weight:800}
+.card svg{display:block;width:100%;height:auto;max-width:380px;margin:0 auto}
+.foot{font-size:14px;margin:8px 0 0;white-space:normal}
+.foot b{white-space:nowrap}
+svg text{font-family:Manrope,system-ui,sans-serif;paint-order:stroke;stroke:var(--bg);stroke-width:3px;stroke-linejoin:round}
+svg .nost{stroke:none}
+.t{fill:var(--ink);font-size:13px}
+.ts{fill:var(--mut);font-size:11.5px}
+.tb{font-weight:700}
+.th{font-weight:800;font-size:15px}
+.ln{stroke:var(--mut);stroke-width:1.4;fill:none}
+.ah{fill:var(--mut)}
+.panel{fill:var(--panel);stroke:var(--rule)}
+.b-std{fill:var(--std);stroke:var(--stdl);stroke-width:1.4}
+.b-dw{fill:var(--dw);stroke:var(--dwl);stroke-width:1.4}
+.b-pw{fill:var(--pw);stroke:var(--pwl);stroke-width:1.4}
+.b-q{fill:var(--q);stroke:var(--ql);stroke-width:1.2}
+.b-mem{fill:var(--bg);stroke:var(--ink);stroke-width:1.4}
+.b-hot{fill:var(--yel);stroke:#101418;stroke-width:1.4}
+.b-hot+text.nost,.b-hot+text.nost+text.nost{fill:#101418;stroke:none}
+.s-std{stroke:var(--stdl)}.s-dw{stroke:var(--dwl)}.s-pw{stroke:var(--pwl)}.s-q{stroke:var(--ql)}
+.f-std{fill:var(--stdl)}.f-dw{fill:var(--dwl)}.f-pw{fill:var(--pwl)}.f-q{fill:var(--ql)}
+ul{margin:6px 0 0;padding-left:20px;max-width:75ch}
+li{margin-bottom:6px}
+table{border-collapse:collapse;width:100%;font-size:15px;margin-top:12px}
+th,td{padding:9px 10px;border-bottom:1px solid var(--rule);text-align:right;vertical-align:top}
+th:first-child,td:first-child{text-align:left}
+thead th{font-size:13px;color:var(--mut);font-weight:700;border-bottom:1.5px solid var(--ink)}
+td.ours,th.ours{background:var(--panel)}
+.num{font-variant-numeric:tabular-nums;white-space:nowrap}
+code{font-size:.92em;overflow-wrap:anywhere}
+.hslide{width:1280px;height:720px;background:var(--bg);border:1px solid var(--rule);border-radius:12px;padding:22px 32px;display:grid;grid-template-rows:auto 1fr;gap:10px;line-height:1.3;overflow:hidden;font-variant-ligatures:none}
+.hslide .ht{font-size:30px;font-weight:800;letter-spacing:-.02em;line-height:1.05;margin:0}
+.hslide .hs{font-size:15px;color:var(--mut);margin:6px 0 0;max-width:none}
+.hcols{display:grid;grid-template-columns:640px minmax(0,1fr);gap:24px;align-content:start}
+.hslide h3{font-size:15px;font-weight:800;margin:4px 0 4px}
+.hslide h3 span{font-weight:400;color:var(--mut)}
+.hslide table{font-size:13px;margin:0 0 8px;width:100%;table-layout:fixed}
+.hslide th,.hslide td{padding:3px 7px;border:1px solid var(--rule);text-align:left;vertical-align:top;white-space:normal}
+.hslide thead th{background:var(--panel);color:var(--mut);font-size:12px;border-bottom:1px solid var(--rule)}
+.hslide td:first-child{font-weight:800;white-space:nowrap}
+.chip{display:inline-block;padding:0 6px;border-radius:4px;font-size:11.5px;font-weight:700;margin:1px 3px 1px 0}
+.chip.w{background:var(--pw);color:var(--pwl)}.chip.c{background:var(--dw);color:var(--dwl)}.chip.b{background:var(--q);color:var(--ink)}
+.cmpb{display:grid;grid-template-columns:350px minmax(0,1fr);gap:32px;align-content:start;margin-top:6px}
+.stat{display:grid;grid-template-columns:158px minmax(0,1fr);align-items:baseline;gap:14px;padding:15px 0;border-bottom:1px solid var(--rule)}
+.stat b{font-size:30px;font-weight:800;line-height:1.1;white-space:nowrap}
+.stat span{font-size:15px;color:var(--mut);line-height:1.3}
+.stat.hot{background:var(--yel);color:#101418;border-radius:6px;padding:15px 10px;margin-top:10px;border:0;grid-template-columns:148px minmax(0,1fr)}
+.stat.hot span{color:#3b3a30}
+.hslide .ctab{width:100%;border-collapse:collapse;font-size:17px;margin:0}
+.ctab th{font-size:13px;color:var(--mut);font-weight:700;text-align:left;padding:6px 10px;border-bottom:1.5px solid var(--ink);background:none}
+.ctab td{padding:16px 10px;border-bottom:1px solid var(--rule);text-align:left;vertical-align:middle}
+.ctab td:first-child{font-weight:700}
+.ctab tr.us td{background:var(--panel);border-top:1.5px solid var(--yel);border-bottom:1.5px solid var(--yel)}
+.ctab .bv{display:grid;grid-template-columns:118px auto;align-items:center;gap:10px;white-space:nowrap}
+.ctab .tr{height:14px;background:var(--q);border-radius:2px;overflow:hidden}
+.ctab .tr i{display:block;height:100%;background:var(--pwl)}
+.ctab tr.us .tr i{background:var(--yel)}
+.ctab small{display:block;font-size:13px;color:var(--mut);font-weight:400}
+.pill{font-family:ui-monospace,Consolas,monospace;font-size:13.5px;background:var(--q);border-radius:4px;padding:1px 6px}
+.hnote{background:var(--panel);border:1px solid var(--rule);border-radius:6px;padding:8px 10px;font-size:13px}
+
+@media(max-width:900px){.grid3{grid-template-columns:minmax(0,1fr)}.grid3 .card svg{max-width:360px}}
+@media(max-width:600px){.grid2{grid-template-columns:minmax(0,1fr)}.kf+.kf{border-left:0;border-top:1px solid var(--rule)}table{font-size:13px}th,td{padding:6px 4px}}
+</style>
+</head>
+<body>
+<header class="band"><div class="wrap">
+<h1>Our MobileNet does 7.5× less arithmetic than a standard CNN of the same shape</h1>
+<p class="lede">MobileNetV1-0.25 at 128×128, int8 throughout, classifying bird / cat / dog / horse on an 8-lane FPGA engine. Below: how data moves through it, compared with a standard CNN of the same shape.</p>
+<div class="figs">
+ <div class="kf hot"><b>13.3 M MACs</b><span>per image, ours (13,315,072)</span></div>
+ <div class="kf"><b>100.0 M MACs</b><span>same shapes with full 3×3 convs</span></div>
+ <div class="kf"><b>83%</b><span>of our MACs are in 1×1 pointwise layers</span></div>
+ <div class="kf"><b>1.68 M cycles</b><span>11.2 ms at 150 MHz, 8 MACs per clock</span></div>
+</div>
+<p class="legend"><span><i style="background:var(--std);border-color:var(--stdl)"></i>Standard 3×3 conv</span><span><i style="background:var(--dw);border-color:var(--dwl)"></i>Depthwise 3×3</span><span><i style="background:var(--pw);border-color:var(--pwl)"></i>Pointwise 1×1</span><span><i style="background:var(--q);border-color:var(--ql)"></i>Norm, activation, pooling, int8 steps</span></p>
+</div></header>
+
+<nav class="scroll" aria-label="Sections"><a href="#intro">What is it</a><a href="#compare">Layer by layer</a><a href="#conv">Conv vs split</a><a href="#edge">Edge filter</a><a href="#head">Pool, FC, argmax</a><a href="#block">One block</a><a href="#engine">FPGA engine</a><a href="#banks">Buffers</a><a href="#system">System path</a><a href="#controls">Controls</a><a href="#official">Vs official</a><a href="#numbers">Numbers</a></nav>
+
+<section class="band" id="intro"><div class="wrap">
+<h2>What is a MobileNet?</h2>
+<p>An introduction slide: the three ideas behind MobileNet, each with a picture and the figures from our network.</p>
+<figure><div class="scroll"><svg id="slideIntro" class="slide" role="img" aria-label="Slide: What is a MobileNet? Three cards. One: a specialized 2D convolutional neural network, shown as an image shrinking into deeper feature maps and then 4 class scores. Two: fast and lightweight, 7.5 times less arithmetic than a standard CNN of the same shape, 13.3 million versus 100 million multiply-accumulates. Three: designed to run well on smartphones and edge devices, shown as a phone and an FPGA chip."></svg></div></figure>
+</div></section>
+
+<section class="band" id="compare"><div class="wrap">
+<h2>Same shapes, but each block splits its 3×3 convolution in two</h2>
+<p>Rows line up stage for stage, and every tensor has the same shape in both networks. The standard CNN does each block as one full 3×3 convolution that looks across space and channels at once. Ours splits it into a depthwise 3×3 (space only, each channel on its own) and a pointwise 1×1 (channels only), and does every step in int8.</p>
+<figure>
+<div class="scroll"><svg id="figA" role="img" aria-label="Layer-by-layer data flow of a standard CNN and our MobileNetV1-0.25 with the same tensor shapes: each standard 3 by 3 convolution becomes a depthwise 3 by 3 plus a pointwise 1 by 1. MACs per stage and the saving per row; totals 100 M versus 13.3 M MACs, 7.5 times fewer. Includes a key to the abbreviations."></svg></div>
+<figcaption>Flow runs top to bottom; each row gives the stage's output tensor, its MACs, and how many times more MACs the standard CNN needs for that row. Blocks 7–11 are five identical blocks. The key under the drawing spells out every abbreviation. Our figures come from the RTL layer profile.</figcaption>
+</figure>
+<ul>
+<li><b>The stem is a standard convolution in all three.</b> With only 3 input channels there is nothing to gain from splitting it.</li>
+<li><b>Pointwise layers do the work:</b> 11.0 M of our 13.3 M MACs; depthwise layers only 1.4 M. That is why the engine is built around a fast 1×1 path.</li>
+<li><b>Our ends are different.</b> A pixel lookup table turns raw RGB into int8 on the way in; the output is 4 int8 logits and the answer is their argmax, with no softmax.</li>
+</ul>
+</div></section>
+
+<section class="band" id="conv"><div class="wrap">
+<h2>How a standard 3×3 conv works, and how ours splits it in two</h2>
+<p>Four slides, two per method. The first of each pair shows the whole layer: tensors, filters and what each step produces. The second zooms into one pixel to show where the arithmetic goes. In both methods each channel's 9 products get added; the difference is how many times that 3×3 work is done. The standard conv repeats it for every output filter; ours does it once per channel and shares it.</p>
+<figure><div class="scroll"><svg id="slideStd" class="slide" role="img" aria-label="Slide 1 of 2, standard convolution, whole layer: a 3 by 3 window through all input channels is multiplied by a 3 by 3 by Cin filter and summed with a bias and ReLU into one output number; repeated at every pixel and for every filter. Block 3: 9.44 million multiply-accumulates, 9,216 weights."></svg></div></figure>
+<figure><div class="scroll"><svg id="slideStd2" class="slide" role="img" aria-label="Slide 2 of 2, standard convolution, one pixel: with 3 input channels and 2 filters, each channel's patch is multiplied by a different 3 by 3 grid in filter A and in filter B: 6 grids, 54 multiplies. The 3 by 3 work is repeated for every output channel. Block 3: 9,216 multiplies per pixel."></svg></div></figure>
+<figure><div class="scroll"><svg id="slideOurs" class="slide" role="img" aria-label="Slide 1 of 2, our depthwise plus pointwise, whole layer: each channel gets its own 3 by 3 filter; channels stay apart in buffer bank 2; pointwise mixes all channels at one pixel; int8 values with 32-bit sums, rescaled and clamped, which is ReLU6. Block 3: 1.34 million multiply-accumulates, 1,312 weights, 7 times fewer."></svg></div></figure>
+<figure><div class="scroll"><svg id="slideOurs2" class="slide" role="img" aria-label="Slide 2 of 2, our depthwise plus pointwise, one pixel: each channel's patch goes through one 3 by 3 grid once and becomes one number d; filters A and B both reuse the d values with one weight per channel: 3 grids plus 6 single weights, 33 multiplies. Block 3: 1,312 multiplies per pixel."></svg></div>
+<figcaption>The whole-layer slides draw 4 channels; the one-pixel slides draw 3 input channels and 2 filters. All counts are for block 3 (32×32 pixels, 32 channels in, 32 out). On the one-pixel slides the filter rows sit in the same place, so the 3×3 grids line up with the single weights; lines into a 3×3 grid cost 9 multiplies, lines into a single weight cost 1.</figcaption>
+</figure>
+</div></section>
+
+<section class="band" id="edge"><div class="wrap">
+<h2>What a filter actually detects: a vertical edge</h2>
+<p>A worked example with real numbers. The filter's weights subtract the left column of each patch from the right column, so flat areas cancel to zero and a dark-to-bright step gives a large number. Your network learns its 3×3 weights in training rather than having them set by hand, but early filters often end up looking much like this one.</p>
+<figure><div class="scroll"><svg id="slideEdge" class="slide" role="img" aria-label="Slide: edge detection with a 3 by 3 filter. An 8 by 8 image with value 0 on the left half and 10 on the right half, and a filter with minus 1, minus 2, minus 1 in the left column, zeros in the middle and plus 1, plus 2, plus 1 on the right. A window across the edge sums to 40; a window on the flat bright side sums to 0. The 6 by 6 output has 40s in the two columns along the edge and 0 everywhere else."></svg></div>
+<figcaption>Valid convolution, no padding: an 8×8 image gives a 6×6 output. Pixel value 0 is dark and 10 is bright. Flip the filter's signs and it finds bright-to-dark edges instead; turn it on its side and it finds horizontal edges.</figcaption></figure>
+</div></section>
+
+<section class="band" id="head"><div class="wrap">
+<h2>The last three stages: pooling, fully connected, softmax vs argmax</h2>
+<p>How 4×4×256 feature maps become one answer, with a small worked example for each stage.</p>
+<figure><div class="scroll"><svg id="slideHead" class="slide" role="img" aria-label="Slide: the last three stages. Pooling averages each channel's 4 by 4 map to one number, 4 by 4 by 256 becomes 256; example 66 divided by 16 is 4.1. Fully connected: each of 4 class scores is a weighted sum of all 256 values plus a bias, 1,024 weights. Softmax turns scores into probabilities adding to 100 percent; argmax just picks the largest; with example scores both pick cat. Standard CNN: average pool, FC, softmax. Ours: int8 mean, int8 FC, argmax."></svg></div>
+<figcaption>The four class scores are made-up examples; softmax of 0.4, 3.1, 1.7 and −0.8 is 5.0%, 75.0%, 18.5% and 1.5%.</figcaption></figure>
+</div></section>
+
+<section class="band" id="block"><div class="wrap">
+<h2>One block: a 3×3 conv becomes a spatial pass and a channel pass</h2>
+<p>Block 3 (32×32×32 in and out) drawn three ways. Splitting cuts the cost by a factor of 1/C<sub>out</sub> + 1/9, here 7.0×. Our version folds batch norm into the weights and biases, and ReLU6 into the int8 clamp, so in hardware each layer is only multiply, accumulate, requantize, clamp.</p>
+<div class="grid3">
+ <div class="card"><h3>Standard CNN</h3><span class="mut" style="font-size:14px">float32, one op mixes space and channels</span><svg id="bStd" role="img" aria-label="Standard block: 3 by 3 convolution with 32 filters, batch norm, ReLU."></svg><p class="foot"><b>9.44 M MACs</b> · 9,248 parameters</p></div>
+ <div class="card"><h3>MobileNetV1</h3><span class="mut" style="font-size:14px">float32, depthwise-separable</span><svg id="bV1" role="img" aria-label="MobileNetV1 block: depthwise 3 by 3, batch norm, ReLU6, pointwise 1 by 1, batch norm, ReLU6."></svg><p class="foot"><b>1.34 M MACs</b> · 1,376 parameters</p></div>
+ <div class="card ours"><h3>Ours on the FPGA</h3><span class="mut" style="font-size:14px">int8 values, int32 sums, BN and ReLU6 folded away</span><svg id="bOurs" role="img" aria-label="Our int8 block: subtract zero point, depthwise 3 by 3, add bias, requantize, clamp to int8, write bank 2; then pointwise 1 by 1, requantize, clamp, write bank 1."></svg><p class="foot"><b>1.34 M MACs</b> · 1,376 parameters, 1 byte per weight</p></div>
+</div>
+</div></section>
+
+<section class="band" id="engine"><div class="wrap">
+<h2>The FPGA engine runs all 30 layers through the same 8 MAC lanes</h2>
+<p>There is one compute pipeline, reconfigured per layer from a profile ROM. It reads activations from one on-chip buffer and weights from ROM, multiplies in 8 lanes, requantizes one lane per clock, and writes int8 results to the other buffer. Nothing leaves the chip between layers.</p>
+<figure>
+<div class="scroll"><svg id="figC" role="img" aria-label="CNN core datapath: layer profile and address pipeline drive reads from activation banks and the weight ROM into 8 MAC lanes, then a shift register and requantizer store int8 results back to the destination bank."></svg></div>
+<figcaption>Pipeline stage names are the RTL's (<code>cnn_core.sv</code>): A1–A3 address, M1–M4 fetch, M5–M7 multiply and accumulate, M8 hand-off, R1–R13 requantize. The next output group starts accumulating while the previous one is requantized, so the lanes never wait. 1,678,363 cycles per image: 1,664,384 for the MACs at 8 per clock, 12,288 for the pixel LUT, about 1,700 for the 4-lane FC and the pipeline drain between layers. That is a simulated count; the ESP32-S3 running the same model takes 32.3 ms.</figcaption>
+</figure>
+<div class="grid2">
+ <figure class="card"><h3>Conv and FC: one byte, 8 output channels</h3><svg id="laneC" role="img" aria-label="Convolution mode: one activation byte is broadcast to all 8 lanes; each lane has a different output channel's weight."></svg><figcaption>One input channel's byte is broadcast; each lane builds a different output channel. 8 output channels finish together.</figcaption></figure>
+ <figure class="card"><h3>Depthwise: 8 channels side by side</h3><svg id="laneD" role="img" aria-label="Depthwise mode: one 64-bit activation word holds 8 channels; lane k takes channel k and its own weight."></svg><figcaption>A 64-bit word holds 8 neighbouring channels of one pixel; lane k keeps channel k. Channels never mix, which is exactly the depthwise rule.</figcaption></figure>
+</div>
+</div></section>
+
+<section class="band" id="banks"><div class="wrap">
+<h2>Three buffers, used ping-pong, hold every activation</h2>
+<p>Each layer reads the buffer the previous one wrote. Depthwise layers always go bank 1 → bank 2 and pointwise layers bank 2 → bank 1, so a 64 KiB and a 32 KiB block of RAM are enough for the whole network.</p>
+<figure>
+<div class="scroll"><svg id="figB" role="img" aria-label="Bank schedule for the 30 layers: quantize in place in the image RAM, stem conv from image RAM to bank 1, then depthwise bank 1 to bank 2 and pointwise bank 2 to bank 1 alternating, mean to bank 2 and FC to bank 1."></svg></div>
+<figcaption>One column per layer, read (hollow) to write (filled). Q pixel LUT, C stem conv, D depthwise, P pointwise, M 4×4 mean, F fully connected. The largest tensor is layer 3's output, 64×64×16 = 64 KiB, which exactly fills bank 1; depthwise outputs never exceed 32 KiB.</figcaption>
+</figure>
+</div></section>
+
+<section class="band" id="system"><div class="wrap">
+<h2>Where the image comes from and where the answer goes</h2>
+<figure>
+<div class="scroll"><svg id="figD" role="img" aria-label="System path: browser upload over Wi-Fi to the ESP32, over SPI to the FPGA downscaler, or from the OV5640 camera; downscaled 128 by 128 image to the CNN core; four scores to MicroBlaze; result to the LCD."></svg></div>
+<figcaption>A 320×320 frame is reduced to 128×128 by a 5:2 area filter (weights 2,2,1 / 1,2,2, (sum+12)/25) and written into the CNN's image RAM. The ESP32-S3 standalone build runs the same <code>model.tflite</code> on its own CPU cores as a software baseline.</figcaption>
+</figure>
+</div></section>
+
+<section class="band" id="controls"><div class="wrap">
+<h2>Board controls and indicators on one slide</h2>
+<p>Every switch, button, LED and display state of the FPGA board. SW15 picks the mode, and the tags show which mode each control applies in.</p>
+<div class="scroll"><div class="hslide" role="group" aria-label="Slide: board controls and indicators">
+<div><p class="ht">Board controls and indicators</p><p class="hs"><b style="color:var(--ink)">SW15</b> picks the mode: down = <span class="chip w">Wi-Fi</span> photos and video from the website; up = <span class="chip c">Camera</span> OV5640 live view with live CNN.</p></div>
+<div class="hcols">
+<div>
+<h3>Switches</h3>
+<table><colgroup><col style="width:88px"><col style="width:168px"><col style="width:226px"><col></colgroup>
+<thead><tr><th>Switch</th><th>Down (default)</th><th>Up</th><th>Applies in</th></tr></thead><tbody>
+<tr><td>SW0</td><td>Hardware CNN (0.8 ms)</td><td>Software CNN on the MicroBlaze (about 3 s)</td><td><span class="chip w">Wi-Fi</span>photos; <span class="chip c">Camera</span>BTNC photo</td></tr>
+<tr><td>SW1</td><td>Quad SPI from the ESP32</td><td>Single-line SPI (slower receive)</td><td><span class="chip w">Wi-Fi</span></td></tr>
+<tr><td>SW2</td><td>Hardware JPEG decoder and hardware downscale</td><td>Software JPEG decoder and software downscale</td><td><span class="chip w">Wi-Fi</span>JPEG uploads</td></tr>
+<tr><td>SW3</td><td>Caches on</td><td>Caches off (everything much slower)</td><td><span class="chip b">Both</span></td></tr>
+<tr><td>SW4</td><td>Normal camera picture</td><td><b>What the CNN sees:</b> the 128×128 CNN input, doubled in size, plus four score bars (winner green)</td><td><span class="chip c">Camera</span></td></tr>
+<tr><td>SW5–SW12</td><td>Not used</td><td>Not used</td><td></td></tr>
+<tr><td>SW13</td><td>LCD at 50 MHz, live view about 25 fps</td><td>LCD at 25 MHz, live view about 10–13 fps</td><td><span class="chip b">Both</span></td></tr>
+<tr><td>SW14</td><td>Live stream to the website <b>on</b></td><td>Live stream <b>off</b>; the right display shows “0FF”</td><td><span class="chip c">Camera</span></td></tr>
+<tr><td>SW15</td><td><b>Wi-Fi mode:</b> photos and video from the website</td><td><b>Camera mode:</b> OV5640 live view with live CNN</td><td><span class="chip b">Always</span></td></tr>
+</tbody></table>
+<h3>7-segment display</h3>
+<table><colgroup><col style="width:108px"><col style="width:220px"><col></colgroup>
+<thead><tr><th>Situation</th><th>Left 4 digits</th><th>Right 4 digits</th></tr></thead><tbody>
+<tr><td>Startup / idle</td><td>“rEAd”</td><td>“4” (together they spell “rEAd4”, for “ready”)</td></tr>
+<tr><td>Wi-Fi photo</td><td>CNN time (ms)</td><td>Receive time (ms)</td></tr>
+<tr><td>Wi-Fi video</td><td>Blank</td><td>Receive time per frame (ms)</td></tr>
+<tr><td>Error</td><td colspan="2">“Err” in the bank concerned</td></tr>
+<tr><td>Camera mode</td><td>LCD frame rate (fps; in CNN view, CNN pictures/s)</td><td><b>Website viewer count</b> (“0FF” with SW14 up, “--” if unknown)</td></tr>
+</tbody></table>
+</div>
+<div>
+<h3>Buttons <span>camera mode only; in Wi-Fi mode they do nothing</span></h3>
+<table><colgroup><col style="width:112px"><col></colgroup>
+<thead><tr><th>Button</th><th>Action</th></tr></thead><tbody>
+<tr><td>BTNC</td><td>Freeze a photo: classifies exactly the frame on screen and shows the class, times and scores. Press again for a new photo.</td></tr>
+<tr><td>BTNU</td><td>Back to the live view (also returns by itself after a few seconds)</td></tr>
+<tr><td>BTNL</td><td>Zoom out (wider view, 4 levels)</td></tr>
+<tr><td>BTNR</td><td>Zoom in (down to 1:1 sensor pixels)</td></tr>
+<tr><td>BTND</td><td>Print camera measurements on the serial console (PCLK, frame and line times, fps, CNN rate)</td></tr>
+<tr><td>CPU RESET</td><td>Hardware reset of the MicroBlaze; the app reboots from flash</td></tr>
+</tbody></table>
+<h3>LEDs</h3>
+<table><colgroup><col style="width:112px"><col></colgroup>
+<thead><tr><th>LED</th><th>Meaning</th></tr></thead><tbody>
+<tr><td>LD0–LD4</td><td>Show SW0–SW4 (on = switch up)</td></tr>
+<tr><td>LD13, LD14</td><td>Show SW13 and SW14</td></tr>
+<tr><td>LD15</td><td>Camera mode</td></tr>
+<tr><td>LD5–LD12</td><td>Off</td></tr>
+<tr><td>Both RGB LEDs</td><td><b>Green:</b> the stream is available and nobody is watching. <b>Red:</b> someone is watching on the website. <b>Off:</b> Wi-Fi mode, or SW14 up.</td></tr>
+</tbody></table>
+<div class="hnote"><b>All switches down (default):</b> Wi-Fi mode, hardware CNN, quad SPI, hardware JPEG decoder and downscale, caches on, LCD at 50 MHz, live stream on.</div>
+</div>
+</div>
+</div></div>
+</div></section>
+
+<section class="band" id="official"><div class="wrap">
+<h2>How it compares with Google's official MobileNetV1 models</h2>
+<p>Our network is the smallest official variant, 0.25 width at 128×128, with a 4-class head and int8 arithmetic.</p>
+<div class="scroll"><div class="hslide" role="group" aria-label="Slide: our implementation compared with Google's official MobileNetV1 checkpoints">
+<div><p class="ht">How does it compare against other implementations?</p><p class="hs">Same architecture as Google's smallest MobileNetV1 (0.25 width, 128×128 input), trained for 4 classes and run in int8 on the FPGA.</p></div>
+<div>
+<div class="cmpb">
+<div>
+<h3>Our implementation</h3>
+<div class="stat"><b>4</b><span>classes: bird, cat, dog, horse</span></div>
+<div class="stat"><b>0.25 / 128</b><span>width multiplier / input resolution (128×128)</span></div>
+<div class="stat"><b>211 K</b><span>parameters, stored as int8</span></div>
+<div class="stat"><b>13.32 M</b><span>multiply-accumulates (MACs) per image</span></div>
+<div class="stat hot"><b>93.25%</b><span>average accuracy over our 4 classes*</span></div>
+</div>
+<div>
+<h3>Official MobileNetV1 checkpoints from Google <span>1000 ImageNet classes, float32</span></h3>
+<table class="ctab"><thead><tr><th>Variant (alpha / resolution)</th><th>Parameters</th><th>MACs</th><th>Accuracy</th></tr></thead><tbody>
+<tr><td><span class="pill">1.0</span> / <span class="pill">224×224</span><small>full size</small></td><td><div class="bv"><div class="tr"><i style="width:100.0%"></i></div>4.24 M</div></td><td><div class="bv"><div class="tr"><i style="width:100.0%"></i></div>569 M</div></td><td>70.7%<small>ImageNet top-1</small></td></tr><tr><td><span class="pill">0.75</span> / <span class="pill">224×224</span></td><td><div class="bv"><div class="tr"><i style="width:61.1%"></i></div>2.59 M</div></td><td><div class="bv"><div class="tr"><i style="width:57.1%"></i></div>325 M</div></td><td>68.4%<small>ImageNet top-1</small></td></tr><tr><td><span class="pill">0.50</span> / <span class="pill">160×160</span></td><td><div class="bv"><div class="tr"><i style="width:31.6%"></i></div>1.34 M</div></td><td><div class="bv"><div class="tr"><i style="width:13.4%"></i></div>76 M</div></td><td>60.2%<small>ImageNet top-1</small></td></tr><tr><td><span class="pill">0.25</span> / <span class="pill">128×128</span><small>smallest</small></td><td><div class="bv"><div class="tr"><i style="width:11.1%"></i></div>0.47 M</div></td><td><div class="bv"><div class="tr"><i style="width:2.5%"></i></div>14 M</div></td><td>41.3%<small>ImageNet top-1</small></td></tr><tr class="us"><td><span class="pill">0.25</span> / <span class="pill">128×128</span><small>ours: int8, 4 classes</small></td><td><div class="bv"><div class="tr"><i style="width:5.0%"></i></div>0.21 M</div></td><td><div class="bv"><div class="tr"><i style="width:2.3%"></i></div>13.32 M</div></td><td>93.25%*<small>average, 4 classes</small></td></tr>
+</tbody></table>
+<div class="hnote" style="margin-top:16px;font-size:14px;padding:10px 12px"><b>Why ours is smaller than the smallest official model:</b> the layers are identical to 0.25 / 128; only the classifier differs. With a 1000&#8209;class head ours would have 0.47&nbsp;M parameters and 13.6&nbsp;M MACs, matching Google's figures. The 4-class head saves 256&nbsp;K parameters.</div>
+</div>
+</div>
+</div>
+<p class="hs" style="font-size:13px;align-self:end;margin:0">* Not directly comparable: ours picks 1 of 4 classes, ImageNet top-1 picks 1 of 1000. Official figures are as published (rounded). Bars are to scale within each column. Our counts are from the RTL layer profile.</p>
+</div></div>
+</div></section>
+
+<section class="band" id="numbers"><div class="wrap">
+<h2>The numbers side by side</h2>
+<div class="scroll"><table>
+<thead><tr><th></th><th>Standard CNN<br>(same shapes)</th><th class="ours">Ours<br>MobileNetV1-0.25, 128</th><th>Saving</th></tr></thead>
+<tbody>
+<tr><td>MACs per image</td><td class="num">99,976,192</td><td class="num ours"><b>13,315,072</b></td><td class="num">7.5×</td></tr>
+<tr><td>Parameters</td><td class="num">1,768,756</td><td class="num ours"><b>211,364</b></td><td class="num">8.4×</td></tr>
+<tr><td>Weight memory</td><td class="num">7.1 MB (float32)</td><td class="num ours">220 KB</td><td class="num">32×</td></tr>
+<tr><td>Input</td><td class="num">128×128×3</td><td class="num ours">128×128×3</td><td></td></tr>
+<tr><td>Classes</td><td class="num">4</td><td class="num ours">4</td><td></td></tr>
+<tr><td>Arithmetic</td><td>float32</td><td class="ours">int8 × int8, int32 sums</td><td></td></tr>
+<tr><td>Norm and activation</td><td>BN, ReLU</td><td class="ours">folded into weights and clamp</td><td></td></tr>
+<tr><td>Output</td><td>softmax</td><td class="ours">argmax of int8 logits</td><td></td></tr>
+</tbody></table></div>
+<p class="mut" style="font-size:14px;margin-top:12px">Ours and the standard-CNN column are computed from the layer profile of Verilog-MobileNet 9a02349 (<code>rtl/generated/cnn_profile.vh</code>, model <code>mobilenet025-animals128-seed7</code>); our parameter count equals the 211,364 weights and biases in the ROMs. Weight memory: 4 bytes per parameter for float32; ours is the model's 219,592 bytes of constants (int8 weights, int32 biases).</p>
+</div></section>
+
+<script>
+{
+const NS='http://www.w3.org/2000/svg';
+let mk=0;
+const defs=()=>{const id='ah'+(++mk);return [id,`<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0L10,5L0,10z"/></marker></defs>`]};
+const T=(x,y,s,c='t',a='start')=>`<text class="${c}" x="${x}" y="${y}" text-anchor="${a}">${s}</text>`;
+const R=(x,y,w,h,c)=>`<rect class="${c}" x="${x}" y="${y}" width="${w}" height="${h}" rx="5"/>`;
+const B=(x,y,w,h,c,a,b)=>R(x,y,w,h,c)+(b?T(x+w/2,y+h/2-3,a,'t tb nost','middle')+T(x+w/2,y+h/2+13,b,'ts nost','middle'):T(x+w/2,y+h/2+4.5,a,'t nost','middle'));
+const A=(pts,id)=>`<polyline class="ln" points="${pts}" marker-end="url(#${id})"/>`;
+const put=(id,w,h,body)=>{const s=document.getElementById(id);s.setAttribute('viewBox',`0 0 ${w} ${h}`);s.innerHTML=body};
+const fmt=n=>n>=1e8?(n/1e6).toFixed(0)+' M':n>=1e6?(n/1e6).toFixed(1)+' M':n>=1e3?Math.round(n/1e3)+' k':String(n);
+
+/* ---------- Figure A: standard CNN vs ours ---------- */
+const blocks=[{s:1,o:64,ci:8,co:16,r:1,n:'Block 1'},{s:2,o:32,ci:16,co:32,r:1,n:'Block 2 (s2)'},{s:1,o:32,ci:32,co:32,r:1,n:'Block 3'},{s:2,o:16,ci:32,co:64,r:1,n:'Block 4 (s2)'},{s:1,o:16,ci:64,co:64,r:1,n:'Block 5'},{s:2,o:8,ci:64,co:128,r:1,n:'Block 6 (s2)'},{s:1,o:8,ci:128,co:128,r:5,n:'Blocks 7–11'},{s:2,o:4,ci:128,co:256,r:1,n:'Block 12 (s2)'},{s:1,o:4,ci:256,co:256,r:1,n:'Block 13'}];
+const nets=[{name:'Standard CNN',sub:'same shapes, full 3×3 convolutions · float32',ds:0},{name:'Ours: MobileNetV1-0.25',sub:'128×128 · int8 · 8-lane FPGA engine',ds:1,q:1}];
+const sp=(o,c)=>`${o}×${o}×${c}`;
+nets.forEach(n=>{
+ const rows=[],BW=242,HW=115;
+ rows.push({b:[n.q?{c:'b-hot',t:'pixel LUT → int8',w:BW}:{c:'b-q',t:'RGB image, float',w:BW}],sh:sp(128,3),m:0});
+ rows.push({b:[{c:'b-std',t:'standard 3×3',w:BW}],sh:sp(64,8),m:64*64*27*8});
+ let macs=64*64*27*8,par=27*8+8;
+ blocks.forEach(k=>{const o=k.o,ci=k.ci,co=k.co;
+  const m=(n.ds?o*o*(9*ci+ci*co):o*o*9*ci*co)*k.r;macs+=m;par+=(n.ds?9*ci+ci+ci*co+co:9*ci*co+co)*k.r;
+  rows.push({b:n.ds?[{c:'b-dw',t:'depthwise 3×3',w:HW},{c:'b-pw',t:'pointwise 1×1',w:HW}]:[{c:'b-std',t:'standard 3×3',w:BW}],sh:sp(o,co),m});});
+ rows.push({b:[{c:'b-q',t:n.q?'mean 4×4, int8':'avg pool 4×4',w:BW}],sh:'1×1×256',m:0});
+ rows.push({b:[{c:'b-q',t:'FC 256→4'+(n.q?', int8':''),w:BW}],sh:'4',m:1024});
+ rows.push({b:[n.q?{c:'b-hot',t:'argmax, no softmax',w:BW}:{c:'b-q',t:'softmax',w:BW}],sh:'4',m:0});
+ macs+=1024;par+=1028;n.rows=rows;n.macs=macs;n.par=par;
+});
+{
+ const [id,d]=defs(),W=1090,y0=78,rh=40,bh=26,X=[120,550],CW=[410,420],H=y0+14*rh+56,xr=1084;
+ const lab=['Input','Stem (s2)',...blocks.map(b=>b.n),'Pool','Classifier','Output'];
+ let s=d+R(X[1]-8,4,CW[1]+16,H-4,'panel');
+ lab.forEach((l,i)=>{s+=T(6,y0+i*rh+bh/2+4.5,l,'t tb')});
+ nets.forEach((n,j)=>{const cx=X[j],cw=CW[j],ax=cx+10+57.5;
+  s+=T(cx,26,n.name,'t th')+T(cx,45,n.sub,'ts')+T(cx+cw-6,66,'MACs','ts','end')+T(cx+266,66,'Output','ts');
+  n.rows.forEach((r,i)=>{const y=y0+i*rh;let x=cx+10;
+   r.b.forEach((b,k)=>{if(k)s+=A(`${x-12},${y+bh/2} ${x-1},${y+bh/2}`,id);s+=B(x,y,b.w,bh,b.c,b.t);x+=b.w+12;});
+   s+=T(cx+266,y+bh/2+4.5,r.sh,'t');
+   if(r.m)s+=T(cx+cw-6,y+bh/2+4.5,fmt(r.m),'t','end');
+   if(i<n.rows.length-1){const two=r.b.length>1,lx=two?cx+10+r.b[0].w+12+r.b[1].w/2:ax;
+    s+=two?A(`${lx},${y+bh} ${lx},${y+bh+7} ${ax},${y+bh+7} ${ax},${y+rh-1}`,id):A(`${ax},${y+bh} ${ax},${y+rh-1}`,id);}
+  });
+  s+=T(cx,H-30,fmt(n.macs)+' MACs',j?'t th':'t tb')+T(cx,H-12,(n.par/1e6).toFixed(2)+' M parameters','ts');
+ });
+ s+=T(xr,26,'Saving','t th','end')+T(xr,45,'standard ÷ ours','ts','end')+T(xr,66,'MACs','ts','end');
+ nets[0].rows.forEach((r,i)=>{const o=nets[1].rows[i].m,y=y0+i*rh+bh/2+4.5;if(!r.m)return;
+  s+=r.m===o?T(xr,y,'same','ts','end'):T(xr,y,(r.m/o).toFixed(1)+'×','t tb','end');});
+ s+=T(xr,H-30,(nets[0].macs/nets[1].macs).toFixed(1)+'×','t th','end')+T(xr,H-12,'fewer MACs','ts','end');
+ const ky=H+14,cx3=[10,400,740],sw=[100,72,72],key=[
+  [['b-std','standard 3×3','each filter spans 3×3 × all channels'],['b-dw','depthwise 3×3','one 3×3 filter per channel, no mixing'],['b-pw','pointwise 1×1','1×1 filter that mixes the channels'],['b-q','avg pool','averages each channel to one value']],
+  [['','s2','stride 2: halves height and width'],['','FC','fully connected (dense) layer'],['','softmax','turns scores into probabilities'],['','argmax','picks the class with the highest score']],
+  [['','LUT','lookup table: raw RGB byte → int8'],['','int8','8-bit integers, not 32-bit floats'],['','MACs','multiply-accumulates (compute cost)'],['','64×64×8','height × width × channels']]];
+ s+=`<line x1="6" y1="${ky}" x2="${W-6}" y2="${ky}" class="ln" style="opacity:.4"/>`+T(6,ky+24,'Key','t th');
+ key.forEach((col,j)=>col.forEach((k,i)=>{const x=cx3[j],y=ky+38+i*30;s+=(k[0]?B(x,y,sw[j],22,k[0],k[1]):T(x,y+15.5,k[1],'t tb'))+T(x+sw[j]+10,y+15.5,k[2],'t');}));
+ put('figA',W,ky+160,s);
+}
+
+/* ---------- Slides 1 of 2: whole layer ---------- */
+{
+ const HUE=['#e4572e','#d99a00','#2a9d8f','#8e5bd0'],SW=1280,SH=720,SC=600/9437184;
+ const corner=t=>`<text x="1232" y="36" text-anchor="end" class="ts" style="font-size:13px">${t}</text>`;
+ const sq=(x,y,z,k,cls)=>cls?`<rect class="${cls}" x="${x}" y="${y}" width="${z}" height="${z}"/>`:`<rect x="${x}" y="${y}" width="${z}" height="${z}" fill="${HUE[k]}" fill-opacity=".3" stroke="${HUE[k]}" stroke-width="1.6"/>`;
+ const grid=(x,y,z,n)=>{let g='';for(let i=1;i<n;i++){const t=+(i*z/n).toFixed(1);g+=`<line x1="${x+t}" y1="${y}" x2="${x+t}" y2="${y+z}" class="ln" style="opacity:.35;stroke-width:1"/><line x1="${x}" y1="${y+t}" x2="${x+z}" y2="${y+t}" class="ln" style="opacity:.35;stroke-width:1"/>`;}return g;};
+ const tensor=(x,y,z,o,cls,n=7)=>{let g='';for(let k=3;k>=0;k--)g+=sq(x+k*o,y-k*o,z,k,cls);return g+grid(x,y,z,n);};
+ const win=(x,y,c,o)=>{const a=x+c,b=y+c,w=3*c,D=3*o,L=(p)=>`<polyline points="${p}" class="ln" style="stroke:var(--ink)"/>`;return `<rect x="${a}" y="${b}" width="${w}" height="${w}" fill="none" stroke="var(--ink)" stroke-width="2.4"/><rect x="${a+D}" y="${b-D}" width="${w}" height="${w}" fill="none" stroke="var(--ink)" stroke-width="1.3" stroke-dasharray="4 3"/>`+L(`${a},${b} ${a+D},${b-D}`)+L(`${a+w},${b} ${a+w+D},${b-D}`)+L(`${a+w},${b+w} ${a+w+D},${b+w-D}`);};
+ const dot=(x,y,c)=>`<rect x="${x+2*c}" y="${y+2*c}" width="${c}" height="${c}" style="fill:var(--ink)"/>`;
+ const num=(x,y,n)=>`<circle cx="${x}" cy="${y}" r="13" class="b-hot"/><text x="${x}" y="${y+5}" text-anchor="middle" class="nost" style="fill:#101418;font-weight:800;font-size:14px">${n}</text>`;
+ const tag=(cx,y,n,t)=>{const w=t.length*7.4+34;return num(cx-w/2+13,y-5,n)+`<text x="${cx-w/2+32}" y="${y}" class="t" style="font-size:15px">${t}</text>`;};
+ const big=(x,y,t,sz)=>`<text x="${x}" y="${y}" class="t" style="font-size:${sz}px;font-weight:800">${t}</text>`;
+ const steps=(st)=>st.map((c,i)=>{const x=48+i*300;return num(x+13,440,i+1)+`<text x="${x+34}" y="446" class="t" style="font-size:17px;font-weight:800">${c[0]}</text>`+c[1].map((l,j)=>`<text x="${x}" y="${478+j*23}" class="t" style="font-size:15px">${l}</text>`).join('');}).join('');
+ const frame=(id,body)=>{const [aid,d]=defs();put(id,SW,SH,d+`<rect x=".5" y=".5" width="${SW-1}" height="${SH-1}" rx="12" style="fill:var(--bg);stroke:var(--rule)"/>`+body(aid));};
+ const defsLine=`<text x="48" y="704" class="ts" style="font-size:13px">H×W = height × width.   Cin / Cout = input / output channels.   Colours = separate channels; one solid colour = mixed.   Drawn with 4 channels; block 3 has 32.</text>`;
+ const foot=`<line x1="48" y1="616" x2="1232" y2="616" class="ln" style="opacity:.5"/>`;
+
+ frame('slideStd',id=>{let s=corner('Standard convolution · 1 of 2')+big(48,62,'Standard 3×3 convolution: the whole layer in one step',30)+`<text x="48" y="94" class="ts" style="font-size:17px">Every filter looks at a 3×3 patch through all input channels at once, at every pixel.</text>`;
+  const ix=90,iy=212,z=140,o=16,c=20;
+  s+=tensor(ix,iy,z,o)+win(ix,iy,c,o);
+  for(let k=3;k>=0;k--)s+=sq(470+k*10,252-k*10,60,k);s+=grid(470,252,60,3);
+  s+=`<circle cx="720" cy="282" r="30" class="b-q"/><text x="720" y="293" text-anchor="middle" class="t nost" style="font-size:30px;font-weight:700">Σ</text>`;
+  s+=tensor(920,iy,z,o,'b-std')+dot(920,iy,c);
+  s+=A(`288,282 462,282`,id)+`<text x="375" y="272" text-anchor="middle" class="ts">9 × Cin numbers</text>`;
+  s+=A(`568,282 688,282`,id)+`<text x="628" y="272" text-anchor="middle" class="ts">9 × Cin products</text>`;
+  s+=A(`752,282 912,282`,id)+`<text x="832" y="272" text-anchor="middle" class="ts">1 number</text>`;
+  s+=tag(185,392,1,'3×3 patch, all channels')+tag(505,392,2,'multiply by filter weights')+tag(720,392,3,'add it all up')+tag(1000,392,4,'one number per filter');
+  s+=steps([['Take a patch',['Pick a 3×3 window of pixels.','It runs through every input','channel: 9 × Cin numbers.']],
+   ['Multiply',['The filter is also 3×3 × Cin.','Each input number is multiplied','by the weight in the same spot.']],
+   ['Add it all up',['Sum all 9 × Cin products, add','a bias, apply ReLU. The result','is one output number.']],
+   ['Repeat',['Slide the window to every pixel,','then do it again with each of','the Cout filters: Cout channels.']]]);
+  s+=foot+`<text x="48" y="648" class="t" style="font-size:17px"><tspan style="font-weight:800">Block 3: 9.44 M multiply-accumulates</tspan> = 32×32 pixels × 9 × 32 in × 32 out (H·W·9·Cin·Cout); 9,216 weights</text>`;
+  s+=`<rect x="48" y="664" width="600" height="14" class="b-std"/>`+defsLine;return s;});
+
+ frame('slideOurs',id=>{let s=corner('Our depthwise + pointwise · 1 of 2')+big(48,62,'Ours: the whole layer in two cheap steps, int8 on the FPGA',30)+`<text x="48" y="94" class="ts" style="font-size:17px">Depthwise filters space one channel at a time; pointwise mixes the channels one pixel at a time.</text>`;
+  const iy=224,z=112,o=14,c=16;
+  s+=tensor(50,iy,z,o)+win(50,iy,c,o);
+  for(let k=0;k<4;k++){const yy=196+k*44;s+=sq(290,yy,36,k)+grid(290,yy,36,3);}
+  s+=tensor(420,iy,z,o)+dot(420,iy,c);
+  for(let k=3;k>=0;k--)s+=sq(700+k*10,270-k*10,22,k);
+  s+=tensor(920,iy,z,o,'b-pw')+dot(920,iy,c);
+  s+=A(`210,280 282,280`,id)+A(`334,280 412,280`,id);
+  s+=A(`578,280 692,280`,id)+`<text x="635" y="270" text-anchor="middle" class="ts">1 pixel</text>`;
+  s+=A(`762,280 912,280`,id)+`<text x="837" y="270" text-anchor="middle" class="ts">1 number per filter</text>`;
+  s+=`<text x="106" y="392" text-anchor="middle" class="ts">input: H×W×Cin</text>`;
+  s+=tag(308,392,1,'1 filter per channel')+tag(510,392,2,'channels kept apart')+tag(740,392,3,'mix at one pixel')+tag(1000,392,4,'int8 output');
+  s+=steps([['Depthwise 3×3',['Each channel gets its own 3×3','filter: 9 pixels × 9 weights,','added up. No other channel used.']],
+   ['Channels stay apart',['The result still has Cin','channels, now filtered. It waits','in on-chip buffer bank 2.']],
+   ['Pointwise 1×1',['At one pixel, take all Cin','values. Each of Cout filters','weights them and adds them up.']],
+   ['Whole numbers only',['int8 values and weights, 32-bit','sums. Rescale, then clamp to','−128…127, which is also ReLU6.']]]);
+  s+=foot+`<text x="48" y="648" class="t" style="font-size:17px"><tspan style="font-weight:800">Block 3: 1.34 M multiply-accumulates</tspan> = depthwise 0.29 M (H·W·9·Cin) + pointwise 1.05 M (H·W·Cin·Cout); 1,312 weights</text>`;
+  s+=`<rect x="48" y="664" width="600" height="14" fill="none" stroke="var(--rule)"/><rect x="48" y="664" width="${(294912*SC).toFixed(1)}" height="14" class="b-dw"/><rect x="${(48+294912*SC).toFixed(1)}" y="664" width="${(1048576*SC).toFixed(1)}" height="14" class="b-pw"/><text x="660" y="676" class="ts" style="font-size:13px">outline = standard conv on the same scale: 7.0× more</text>`+defsLine;return s;});
+}
+
+/* ---------- Slides 2 of 2: one pixel ---------- */
+{
+ const corner=t=>`<text x="1232" y="36" text-anchor="end" class="ts" style="font-size:13px">${t}</text>`;
+ const HUE=['#e4572e','#d99a00','#2a9d8f'],SW=1280,SH=720,SC=600/9437184,CY=[190,265,340],AY=174,BY=354,GX=i=>444+70*i;
+ const sq=(x,y,z,k,cls)=>cls?`<rect class="${cls}" x="${x}" y="${y}" width="${z}" height="${z}"/>`:`<rect x="${x}" y="${y}" width="${z}" height="${z}" fill="${HUE[k]}" fill-opacity=".3" stroke="${HUE[k]}" stroke-width="1.6"/>`;
+ const grid=(x,y,z,n)=>{let g='';for(let i=1;i<n;i++){const t=+(i*z/n).toFixed(1);g+=`<line x1="${x+t}" y1="${y}" x2="${x+t}" y2="${y+z}" class="ln" style="opacity:.45;stroke-width:1"/><line x1="${x}" y1="${y+t}" x2="${x+z}" y2="${y+t}" class="ln" style="opacity:.45;stroke-width:1"/>`;}return g;};
+ const g3=(x,y,k)=>sq(x,y,48,k)+grid(x,y,48,3);
+ const hl=(x1,y1,x2,y2,k)=>`<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${HUE[k]}" stroke-width="1.8" stroke-opacity=".85"/>`;
+ const num=(x,y,n)=>`<circle cx="${x}" cy="${y}" r="13" class="b-hot"/><text x="${x}" y="${y+5}" text-anchor="middle" class="nost" style="fill:#101418;font-weight:800;font-size:14px">${n}</text>`;
+ const head=(x,n,t)=>num(x+13,136,n)+`<text x="${x+32}" y="141" class="t" style="font-size:16px;font-weight:800">${t}</text>`;
+ const lab=(cx,t)=>`<text x="${cx}" y="404" text-anchor="middle" class="ts" style="font-size:14px">${t}</text>`;
+ const big=(x,y,t,sz)=>`<text x="${x}" y="${y}" class="t" style="font-size:${sz}px;font-weight:800">${t}</text>`;
+ const tx=(x,y,t,sz,w,c='t')=>`<text x="${x}" y="${y}" class="${c}" style="font-size:${sz}px;font-weight:${w}">${t}</text>`;
+ const sum=(cy,cls,id)=>`<circle cx="690" cy="${cy}" r="22" class="b-q"/><text x="690" y="${cy+8}" text-anchor="middle" class="t nost" style="font-size:22px;font-weight:700">Σ</text>`+A(`714,${cy} 756,${cy}`,id)+`<rect x="760" y="${cy-18}" width="84" height="36" rx="5" class="${cls}"/><text x="802" y="${cy+5}" text-anchor="middle" class="t nost" style="font-size:15px;font-weight:700">out ${cy==AY?'A':'B'}</text>`;
+ const steps=(st)=>st.map((c,i)=>{const x=48+i*300;return num(x+13,448,i+1)+`<text x="${x+34}" y="454" class="t" style="font-size:17px;font-weight:800">${c[0]}</text>`+c[1].map((l,j)=>`<text x="${x}" y="${486+j*23}" class="t" style="font-size:15px">${l}</text>`).join('');}).join('');
+ const frame=(id,body)=>{const [aid,d]=defs();put(id,SW,SH,d+`<rect x=".5" y=".5" width="${SW-1}" height="${SH-1}" rx="12" style="fill:var(--bg);stroke:var(--rule)"/>`+body(aid));};
+ const inputs=()=>CY.map((cy,i)=>g3(60,cy-24,i)+tx(52,cy+5,'ch '+(i+1),13,700,'ts').replace('<text ','<text text-anchor="end" ')).join('');
+ const panel=(l)=>`<line x1="884" y1="120" x2="884" y2="392" class="ln" style="opacity:.4"/>`+head(904,4,'Count per pixel')+l.map(r=>tx(904,r[0],r[1],r[2],r[3],r[4])).join('');
+ const defsLine=`<text x="48" y="704" class="ts" style="font-size:13px">Drawn with 3 input channels and 2 output filters; block 3 has 32 and 32. All of this happens again at every pixel of the 32×32 image. Cin / Cout = input / output channels.</text>`;
+ const foot=`<line x1="48" y1="616" x2="1232" y2="616" class="ln" style="opacity:.5"/>`;
+
+ frame('slideStd2',id=>{let s=corner('Standard convolution · 2 of 2')+big(48,62,'One pixel, zoomed in: every filter redoes the 3×3 work',30)+tx(48,94,'Each filter has its own 3×3 grid for every input channel, so the same patch is multiplied again for each filter.',17,400,'ts');
+  s+=head(48,1,'Input')+head(420,2,'Filters A and B')+head(668,3,'Add');
+  CY.forEach((cy,i)=>{s+=hl(108,cy,GX(i),AY+24,i)+hl(108,cy,GX(i),BY-24,i);});
+  s+=inputs();
+  [AY,BY].forEach(y=>{for(let i=0;i<3;i++)s+=g3(GX(i)-24,y-24,i);s+=A(`${GX(2)+30},${y} 666,${y}`,id)+sum(y,'b-std',id);});
+  s+=lab(150,'each line = 9 multiplies')+lab(514,'a different 3×3 grid per channel, per filter');
+  s+=panel([[182,'6 different 3×3 grids',21,800],[206,'3 channels × 2 filters',15,400,'ts'],[252,'6 × 9 = 54 multiplies',19,800],[276,'the 3×3 work is done twice',15,400,'ts'],[322,'Block 3: 9,216 per pixel',17,800],[346,'32 × 32 grids × 9',15,400,'ts']]);
+  s+=steps([['One patch per channel',['Around one pixel, each input','channel gives a 3×3 patch','of 9 numbers.']],
+   ['Weights per filter',['Filter A and filter B each','have their own 3×3 grid','for every channel.']],
+   ['Multiply and add',['Patch × grid = 9 products.','A adds all of its own; B','does the same, separately.']],
+   ['Nothing is shared',['The 3×3 work is repeated','for every output channel:','Cin × Cout × 9 per pixel.']]]);
+  s+=foot+`<text x="48" y="648" class="t" style="font-size:17px"><tspan style="font-weight:800">Block 3: 9.44 M multiply-accumulates</tspan>, 9,216 weights</text>`;
+  s+=`<rect x="48" y="664" width="600" height="14" class="b-std"/>`+defsLine;return s;});
+
+ frame('slideOurs2',id=>{let s=corner('Our depthwise + pointwise · 2 of 2')+big(48,62,'One pixel, zoomed in: the 3×3 work is done once, then reused',30)+tx(48,94,'Depthwise turns each channel into one number per pixel; every pointwise filter reuses those numbers with one weight each.',17,400,'ts');
+  s+=head(48,1,'Input')+head(170,2,'Depthwise, once')+head(420,3,'Pointwise A and B')+tx(680,141,'Add',16,800);
+  CY.forEach((cy,i)=>{s+=hl(108,cy,170,cy,i)+A(`218,${cy} 270,${cy}`,id);
+   s+=hl(308,cy,GX(i),AY+12,i)+hl(308,cy,GX(i),BY-12,i);});
+  s+=inputs();
+  CY.forEach((cy,i)=>{s+=g3(170,cy-24,i)+`<circle cx="290" cy="${cy}" r="18" fill="${HUE[i]}" fill-opacity=".3" stroke="${HUE[i]}" stroke-width="1.6"/><text x="290" y="${cy+5}" text-anchor="middle" class="t nost" style="font-size:14px;font-weight:700">d${i+1}</text>`;});
+  [AY,BY].forEach(y=>{for(let i=0;i<3;i++)s+=sq(GX(i)-12,y-12,24,i);s+=A(`${GX(2)+18},${y} 666,${y}`,id)+sum(y,'b-pw',id);});
+  s+=lab(200,'9 multiplies → 1 number (d), once')+lab(530,'1 weight per channel, per filter: each line = 1 multiply');
+  s+=panel([[182,'3 grids + 6 single weights',21,800],[206,'3 channels; 2 filters',15,400,'ts'],[252,'3 × 9 + 6 = 33 multiplies',19,800],[276,'the 3×3 work is done once',15,400,'ts'],[322,'Block 3: 1,312 per pixel',17,800],[346,'32 × 9 + 32 × 32, 7.0× fewer',15,400,'ts']]);
+  s+=steps([['One patch per channel',['Around one pixel, each input','channel gives a 3×3 patch','of 9 numbers.']],
+   ['Depthwise: once',['Each channel has one 3×3','grid: 9 products, added,','give one number, d.']],
+   ['Pointwise: reuse',['Every filter takes the same','d values, multiplies each by','one weight, and adds them.']],
+   ['3×3 work shared',['Done once per channel, not','once per output channel:','Cin × 9 + Cin × Cout.']]]);
+  s+=foot+`<text x="48" y="648" class="t" style="font-size:17px"><tspan style="font-weight:800">Block 3: 1.34 M multiply-accumulates</tspan>, 1,312 weights: 7.0× fewer of both. Done in int8 with 32-bit sums on the FPGA.</text>`;
+  s+=`<rect x="48" y="664" width="600" height="14" fill="none" stroke="var(--rule)"/><rect x="48" y="664" width="${(294912*SC).toFixed(1)}" height="14" class="b-dw"/><rect x="${(48+294912*SC).toFixed(1)}" y="664" width="${(1048576*SC).toFixed(1)}" height="14" class="b-pw"/>`+tx(660,676,'outline = standard conv on the same scale',13,400,'ts')+defsLine;return s;});
+}
+
+/* ---------- Slide: edge detection example ---------- */
+{
+ const [id,d]=defs(),SW=1280,SH=720,C=34;
+ const IMG=[...Array(8)].map(()=>[0,0,0,0,10,10,10,10]),K=[[-1,0,1],[-2,0,2],[-1,0,1]];
+ const OUT=[...Array(6)].map((_,r)=>[...Array(6)].map((_,c)=>{let v=0;for(let i=0;i<3;i++)for(let j=0;j<3;j++)v+=IMG[r+i][c+j]*K[i][j];return v;}));
+ const cell=(x,y,z,v,fill,tc,fw=600,fz=14)=>`<rect x="${x}" y="${y}" width="${z}" height="${z}" style="fill:${fill};stroke:var(--rule)"/><text x="${x+z/2}" y="${y+z/2+5}" text-anchor="middle" class="nost" style="fill:${tc};font-size:${fz}px;font-weight:${fw}">${v}</text>`;
+ const sgn=v=>v<0?['var(--std)','var(--ink)']:v>0?['var(--pw)','var(--ink)']:['var(--q)','var(--mut)'];
+ const num=(x,y,n)=>`<circle cx="${x}" cy="${y}" r="13" class="b-hot"/><text x="${x}" y="${y+5}" text-anchor="middle" class="nost" style="fill:#101418;font-weight:800;font-size:14px">${n}</text>`;
+ const tx=(x,y,t,sz,w,c='t',a='start')=>`<text x="${x}" y="${y}" text-anchor="${a}" class="${c}" style="font-size:${sz}px;font-weight:${w}">${t}</text>`;
+ let s=d+`<rect x=".5" y=".5" width="${SW-1}" height="${SH-1}" rx="12" style="fill:var(--bg);stroke:var(--rule)"/>`;
+ s+=tx(1232,36,'Example: edge detection',13,400,'ts','end')+tx(48,62,'How a 3×3 filter detects an edge',30,800)+tx(48,94,'The filter subtracts each patch\u2019s left column from its right column: flat areas cancel to 0, a dark-to-bright step gives a big number.',17,400,'ts');
+ /* input image */
+ const ix=48,iy=150;
+ s+=tx(ix,140,'Input image (8×8)',15,800);
+ IMG.forEach((row,r)=>row.forEach((v,c)=>{s+=cell(ix+c*C,iy+r*C,C,v,v?'#e9edf1':'#0b0e13',v?'#101418':'#7d8895');}));
+ s+=`<rect x="${ix+2*C}" y="${iy+C}" width="${3*C}" height="${3*C}" fill="none" stroke="var(--yel)" stroke-width="3.5"/>`;
+ s+=`<rect x="${ix+5*C}" y="${iy+4*C}" width="${3*C}" height="${3*C}" fill="none" stroke="var(--yel)" stroke-width="2.5" stroke-dasharray="6 4"/>`;
+ s+=tx(ix+4*C,iy+8*C+22,'dark (0) on the left, bright (10) on the right',14,400,'ts','middle');
+ /* filter */
+ const fx=388,fy=220,F=44;
+ s+=tx(fx,fy-12,'Filter weights',15,800);
+ K.forEach((row,r)=>row.forEach((v,c)=>{const [f,t]=sgn(v);s+=cell(fx+c*F,fy+r*F,F,v>0?'+'+v:v,f,t,800,17);}));
+ s+=tx(fx+66,fy+3*F+22,'left −1 −2 −1, right +1 +2 +1',13,400,'ts','middle');
+ s+=A(`${ix+8*C+8},${fy+66} ${fx-8},${fy+66}`,id)+tx((ix+8*C+fx)/2,fy+58,'×',18,800,'t','middle');
+ /* worked windows */
+ const P=30,wx=[590,760],wy=200;
+ const prod=(c0,r0)=>[0,1,2].map(i=>[0,1,2].map(j=>IMG[r0+i][c0+j]*K[i][j]));
+ [[prod(2,1),'On the edge','solid window'],[prod(5,4),'Flat bright area','dashed window']].forEach(([pg,t1,t2],k)=>{const x=wx[k];
+  s+=tx(x,wy-30,t1,15,800)+tx(x,wy-12,t2,13,400,'ts');
+  pg.forEach((row,r)=>row.forEach((v,c)=>{const [f,tc]=sgn(v);s+=cell(x+c*P,wy+r*P,P,v,f,tc,600,13);}));
+  const sm=pg.flat().reduce((a,b)=>a+b,0);
+  s+=tx(x,wy+3*P+28,'sum = '+sm,20,800)+tx(x,wy+3*P+48,sm?'strong response':'cancels out',13,400,'ts');});
+ s+=A(`${fx+3*F+8},${fy+66} ${wx[0]-10},${wy+45}`,id);
+ s+=tx(675,wy+3*P+82,'patch × weights, cell by cell',13,400,'ts','middle');
+ /* output map */
+ const ox=960,oy=150;
+ s+=tx(ox,140,'Output (6×6 feature map)',15,800);
+ OUT.forEach((row,r)=>row.forEach((v,c)=>{s+=cell(ox+c*C,oy+r*C,C,v,v?'var(--yel)':'#2a3240',v?'#101418':'#8b96a3',v?800:400);}));
+ s+=`<rect x="${ox+2*C}" y="${oy+C}" width="${C}" height="${C}" fill="none" stroke="var(--ink)" stroke-width="3"/><rect x="${ox+5*C}" y="${oy+4*C}" width="${C}" height="${C}" fill="none" stroke="var(--ink)" stroke-width="2.5" stroke-dasharray="4 3"/>`;
+ s+=A(`${wx[1]+3*P+20},${wy+45} ${ox-10},${wy+45}`,id);
+ s+=tx(ox+3*C,oy+6*C+22,'the edge lights up; flat areas stay 0',14,400,'ts','middle');
+ /* steps */
+ const st=[['Place the window',['Put the 3×3 filter over a patch','of the image. The solid window','straddles the dark-to-bright step.']],
+  ['Multiply cell by cell',['Each pixel × the weight in the','same spot: the left column is','negative, the right is positive.']],
+  ['Add them up',['Flat patches cancel to 0, dark','or bright. Across the edge the','bright right side wins: 40.']],
+  ['Repeat everywhere',['Slide to every position. Large','values mark where the edge is:','this is the filter\u2019s feature map.']]];
+ st.forEach((c,i)=>{const x=48+i*300;s+=num(x+13,470,i+1)+tx(x+34,476,c[0],17,800)+c[1].map((l,j)=>tx(x,508+j*23,l,15,400)).join('');});
+ s+=`<line x1="48" y1="604" x2="1232" y2="604" class="ln" style="opacity:.5"/>`;
+ s+=tx(48,634,'In a trained CNN these 9 weights are learned, not hand-picked; first-layer filters often become edge and colour detectors like this.',15,700);
+ s+=tx(48,658,'In our network the stem conv’s filters and every depthwise filter are 3×3 patterns like this; each depthwise one works on a single channel.',15,400);
+ s+=tx(48,682,'A standard conv learns a separate pattern for every input-output channel pair; ours learns one per channel and lets the pointwise layers combine them.',15,400);
+ s+=tx(48,706,'Valid convolution, no padding: 8×8 in, 6×6 out.',13,400,'ts');
+ put('slideEdge',SW,SH,s);
+}
+
+/* ---------- Slide: what is a MobileNet ---------- */
+{
+ const [id,d]=defs(),SW=1280,SH=720,HUE=['#e4572e','#d99a00','#2a9d8f'];
+ const tx=(x,y,t,sz,w,c='t',a='start',st='')=>`<text x="${x}" y="${y}" text-anchor="${a}" class="${c} nost" style="font-size:${sz}px;font-weight:${w};${st}">${t}</text>`;
+ const slab=(x,y,z,n,off,f)=>{let g='';for(let k=n-1;k>=0;k--){const c=f(k);g+=`<rect x="${x+k*off}" y="${y-k*off}" width="${z}" height="${z}" ${c}/>`;}return g;};
+ const hueF=k=>`fill="${HUE[k%3]}" fill-opacity=".3" stroke="${HUE[k%3]}" stroke-width="1.5"`,clsF=c=>()=>`class="${c}"`;
+ const grid=(x,y,z,n)=>{let g='';for(let i=1;i<n;i++){const t=+(i*z/n).toFixed(1);g+=`<line x1="${x+t}" y1="${y}" x2="${x+t}" y2="${y+z}" class="ln" style="opacity:.35;stroke-width:1"/><line x1="${x}" y1="${y+t}" x2="${x+z}" y2="${y+t}" class="ln" style="opacity:.35;stroke-width:1"/>`;}return g;};
+ let s=d+`<rect x=".5" y=".5" width="${SW-1}" height="${SH-1}" rx="12" style="fill:var(--bg);stroke:var(--rule)"/>`;
+ s+=tx(48,96,'What is a MobileNet?',54,800,'t','start','letter-spacing:-.02em');
+ s+=tx(48,134,'A family of image-recognition networks from Google, built to be small and fast enough to run on the device itself.',18,400,'ts');
+ const X=[48,456,864],cw=368,cy=170,ch=460;
+ X.forEach(x=>{s+=`<rect x="${x}" y="${cy}" width="${cw}" height="${ch}" rx="10" style="fill:var(--panel);stroke:var(--rule)"/>`;});
+ /* card 1: CNN */
+ {const x=X[0];
+  s+=slab(x+24,258,84,3,8,hueF)+grid(x+24,258,84,6)+`<rect x="${x+38}" y="${258+14}" width="42" height="42" fill="none" stroke="var(--ink)" stroke-width="2.2"/>`;
+  s+=A(`${x+132},300 ${x+144},300`,id)+slab(x+150,272,56,5,6,clsF('b-dw'))+grid(x+150,272,56,4);
+  s+=A(`${x+234},300 ${x+246},300`,id)+slab(x+252,283,34,7,4,clsF('b-pw'));
+  s+=A(`${x+308},300 ${x+318},300`,id);
+  [[14,'b-q'],[44,'b-hot'],[10,'b-q'],[20,'b-q']].forEach(([h,c],i)=>{s+=`<rect x="${x+322+i*10}" y="${330-h}" width="8" height="${h}" class="${c}"/>`;});
+  s+=tx(x+cw/2,392,'image → feature maps → 4 class scores',14,400,'ts','middle');
+  s+=tx(x+24,466,'Specialized 2D convolutional',21,800)+tx(x+24,492,'neural network (CNN)',21,800);
+  s+=['Learns small 3×3 image filters, layer','by layer. MobileNet splits each one into','a cheap depthwise and pointwise step.'].map((l,j)=>tx(x+24,536+j*24,l,16,400)).join('');}
+ /* card 2: fast and lightweight */
+ {const x=X[1],bw=320;
+  s+=tx(x+24,250,'7.5×',64,800,'t','start','fill:var(--yel)')+tx(x+24,280,'less arithmetic than a standard CNN',16,400,'ts');
+  s+=tx(x+24,322,'Standard CNN, same shape',14,600)+tx(x+24+bw,322,'100 M MACs',14,700,'t','end')+`<rect x="${x+24}" y="330" width="${bw}" height="18" rx="3" style="fill:var(--stdl)"/>`;
+  s+=tx(x+24,376,'MobileNet (ours)',14,600)+tx(x+24+bw,376,'13.3 M MACs',14,700,'t','end')+`<rect x="${x+24}" y="384" width="${(bw*13.315/99.976).toFixed(1)}" height="18" rx="3" style="fill:var(--pwl)"/>`;
+  s+=tx(x+24,466,'Fast and lightweight',21,800);
+  s+=['13.3 M multiply-accumulates per image','and 211 K parameters: small enough to','store every weight on the chip.'].map((l,j)=>tx(x+24,536+j*24,l,16,400)).join('');}
+ /* card 3: devices */
+ {const x=X[2];
+  s+=`<rect x="${x+40}" y="200" width="110" height="196" rx="18" fill="none" stroke="var(--ink)" stroke-width="2.5"/><rect x="${x+50}" y="222" width="90" height="148" rx="4" style="fill:var(--bg);stroke:var(--rule)"/><line x1="${x+80}" y1="211" x2="${x+110}" y2="211" stroke="var(--ink)" stroke-width="3" stroke-linecap="round"/>`;
+  for(let i=0;i<3;i++)for(let j=0;j<3;j++)s+=`<rect x="${x+62+j*22}" y="${236+i*22}" width="20" height="20" fill="${HUE[(i+j)%3]}" fill-opacity=".35"/>`;
+  s+=`<rect x="${x+62}" y="${316}" width="66" height="24" rx="4" class="b-hot"/>`+tx(x+95,333,'cat',14,800,'','middle','fill:#101418');
+  const cx=x+214,cyy=236,cz=110;
+  for(let i=0;i<6;i++){const o=14+i*16.4;s+=`<line x1="${cx+o}" y1="${cyy-10}" x2="${cx+o}" y2="${cyy}" stroke="var(--mut)" stroke-width="3"/><line x1="${cx+o}" y1="${cyy+cz}" x2="${cx+o}" y2="${cyy+cz+10}" stroke="var(--mut)" stroke-width="3"/><line x1="${cx-10}" y1="${cyy+o}" x2="${cx}" y2="${cyy+o}" stroke="var(--mut)" stroke-width="3"/><line x1="${cx+cz}" y1="${cyy+o}" x2="${cx+cz+10}" y2="${cyy+o}" stroke="var(--mut)" stroke-width="3"/>`;}
+  s+=`<rect x="${cx}" y="${cyy}" width="${cz}" height="${cz}" rx="8" class="b-q"/><rect x="${cx+25}" y="${cyy+25}" width="60" height="60" rx="4" class="b-pw"/>`+tx(cx+55,cyy+60,'FPGA',14,800,'t','middle');
+  s+=tx(x+95,420,'smartphone',14,400,'ts','middle')+tx(cx+55,420,'FPGA, microcontroller',14,400,'ts','middle');
+  s+=tx(x+24,466,'Designed to run well on',21,800)+tx(x+24,492,'smartphones and edge devices',21,800);
+  s+=['No server or GPU needed. Ours runs on','an 8-lane FPGA engine and on an','ESP32-S3 microcontroller.'].map((l,j)=>tx(x+24,536+j*24,l,16,400)).join('');}
+ s+=tx(48,696,'MobileNetV1: Howard et al., Google, 2017. Figures are for our 0.25-width, 128×128 network compared with a standard CNN of the same layer shapes.',13,400,'ts');
+ put('slideIntro',SW,SH,s);
+}
+
+/* ---------- Slide: pooling, FC, softmax vs argmax ---------- */
+{
+ const [id,d]=defs(),SW=1280,SH=720;
+ const tx=(x,y,t,sz,w,c='t',a='start',st='')=>`<text x="${x}" y="${y}" text-anchor="${a}" class="${c} nost" style="font-size:${sz}px;font-weight:${w};${st}">${t}</text>`;
+ const num=(x,y,n)=>`<circle cx="${x}" cy="${y}" r="13" style="fill:var(--yel)"/><text x="${x}" y="${y+5}" text-anchor="middle" class="nost" style="fill:#101418;font-weight:800;font-size:14px">${n}</text>`;
+ const chip=(x,y,w,t,c)=>(c=='b-hot'?`<rect x="${x}" y="${y}" width="${w}" height="32" rx="5" style="fill:var(--yel)"/>`:`<rect x="${x}" y="${y}" width="${w}" height="32" rx="5" class="${c}"/>`)+tx(x+w/2,y+21,t,15,700,c=='b-hot'?'':'t','middle',c=='b-hot'?'fill:#101418':'');
+ let s=d+`<rect x=".5" y=".5" width="${SW-1}" height="${SH-1}" rx="12" style="fill:var(--bg);stroke:var(--rule)"/>`;
+ s+=tx(48,62,'From feature maps to one answer',30,800)+tx(48,94,'The last three stages turn 4×4×256 feature maps into 4 class scores, then into a decision.',17,400,'ts');
+ const X=[48,456,864],cw=368;
+ X.forEach((x,i)=>{s+=`<rect x="${x}" y="122" width="${cw}" height="410" rx="10" style="fill:var(--panel);stroke:var(--rule)"/>`;});
+ const H=['Pooling (average)','Fully connected (FC)','Softmax vs argmax'];
+ X.forEach((x,i)=>{s+=num(x+37,156,i+1)+tx(x+58,162,H[i],20,800);});
+ for(let i=0;i<2;i++)s+=A(`${X[i]+cw+4},327 ${X[i+1]-4},327`,id);
+ /* 1: pooling */
+ {const x=X[0],gx=x+40,gy=206,c=30,V=[[3,5,2,4],[6,8,7,5],[1,4,6,3],[2,5,4,1]];
+  for(let k=3;k>=1;k--)s+=`<rect x="${gx+k*8}" y="${gy-k*8}" width="${4*c}" height="${4*c}" class="b-pw" style="opacity:.6"/>`;
+  V.forEach((r,i)=>r.forEach((v,j)=>{s+=`<rect x="${gx+j*c}" y="${gy+i*c}" width="${c}" height="${c}" class="b-pw"/>`+tx(gx+j*c+c/2,gy+i*c+20,v,14,600,'t','middle');}));
+  s+=A(`${gx+4*c+34},${gy+60} ${x+258},${gy+60}`,id)+tx(gx+4*c+44,gy+50,'÷ 16',13,700,'ts','middle');
+  s+=`<rect x="${x+262}" y="${gy+40}" width="70" height="40" rx="5" class="b-q"/>`+tx(x+297,gy+66,'4.1',18,800,'t','middle');
+  s+=tx(x+cw/2,372,'one channel: 66 ÷ 16 = 4.1, repeated for all 256',13,400,'ts','middle');
+  s+=['Averages each channel\u2019s 4×4 map to one','number: 4×4×256 becomes 256. No','weights. It keeps what was found and','forgets where in the image it was.'].map((l,j)=>tx(x+24,420+j*24,l,16,400)).join('');}
+ /* 2: FC */
+ {const x=X[1],ix=x+40,iy=200,n=8,ch=21,ox=x+232,O=['bird','cat','dog','horse'];
+  const iyc=k=>iy+k*ch+ch/2-1,oyc=k=>212+k*42+15;
+  for(let a=0;a<n;a++)for(let b=0;b<4;b++)s+=`<line x1="${ix+30}" y1="${iyc(a)}" x2="${ox}" y2="${oyc(b)}" class="ln" style="opacity:.3;stroke-width:1"/>`;
+  for(let a=0;a<n;a++)s+=`<rect x="${ix}" y="${iy+a*ch}" width="30" height="${ch-3}" rx="2" class="b-q"/>`+(a==4?tx(ix+15,iy+a*ch+14,'⋮',13,800,'t','middle'):'');
+  O.forEach((o,b)=>{s+=`<rect x="${ox}" y="${212+b*42}" width="96" height="30" rx="5" class="b-q"/>`+tx(ox+48,232+b*42,o,15,700,'t','middle');});
+  s+=tx(ix+15,iy+n*ch+18,'256 values',13,400,'ts','middle')+tx(ox+48,iy+n*ch+18,'4 class scores',13,400,'ts','middle');
+  s+=['Each class score is a weighted sum of','all 256 values plus a bias: 4 × 256 =','1,024 weights and 1,024 multiply-','accumulates. The scores are not yet %.'].map((l,j)=>tx(x+24,420+j*24,l,16,400)).join('');}
+ /* 3: softmax vs argmax */
+ {const x=X[2],R=[['bird','0.4',5.0],['cat','3.1',75.0],['dog','1.7',18.5],['horse','−0.8',1.5]],y0=206;
+  s+=tx(x+24,y0,'class',13,700,'ts')+tx(x+136,y0,'score',13,700,'ts','end')+tx(x+160,y0,'softmax',13,700,'ts')+tx(x+300,y0,'argmax',13,700,'ts');
+  R.forEach((r,i)=>{const y=y0+18+i*36;
+   s+=tx(x+24,y+20,r[0],15,700)+tx(x+136,y+20,r[1],15,400,'t','end');
+   s+=`<rect x="${x+160}" y="${y+8}" width="${(r[2]*0.9).toFixed(1)}" height="14" rx="2" style="fill:var(--pwl)"/>`+tx(x+166+r[2]*0.9,y+20,r[2].toFixed(1)+'%',13,600);
+   s+=i==1?`<rect x="${x+296}" y="${y+2}" width="52" height="26" rx="5" style="fill:var(--yel)"/>`+tx(x+322,y+20,'cat',14,800,'','middle','fill:#101418'):tx(x+322,y+20,'–',14,400,'ts','middle');});
+  s+=tx(x+cw/2,372,'example scores; both pick cat',13,400,'ts','middle');
+  s+=['Softmax turns scores into probabilities','that add up to 100% (e^score ÷ sum).','Argmax just picks the largest score.','The order never changes: same winner.'].map((l,j)=>tx(x+24,420+j*24,l,16,400)).join('');}
+ /* comparison strip */
+ const sy=566;
+ s+=tx(48,sy+21,'Standard CNN',16,800)+chip(200,sy,180,'avg pool 4×4','b-q')+A(`384,${sy+16} 404,${sy+16}`,id)+chip(408,sy,180,'FC 256→4','b-q')+A(`592,${sy+16} 612,${sy+16}`,id)+chip(616,sy,200,'softmax','b-q')+tx(836,sy+21,'4 probabilities; float math with exponentials',14,400,'ts');
+ const sy2=sy+50;
+ s+=tx(48,sy2+21,'Ours (FPGA)',16,800)+chip(200,sy2,180,'mean 4×4, int8','b-q')+A(`384,${sy2+16} 404,${sy2+16}`,id)+chip(408,sy2,180,'FC 256→4, int8','b-q')+A(`592,${sy2+16} 612,${sy2+16}`,id)+chip(616,sy2,200,'argmax, no softmax','b-hot')+tx(836,sy2+21,'the winning class; 4 integer compares',14,400,'ts');
+ s+=tx(48,700,'Ours: the mean adds the 16 int8 values and shifts right by 4 (÷ 16); the FC runs on 4 of the engine\u2019s 8 lanes; argmax needs no exponentials.',13,400,'ts');
+ put('slideHead',SW,SH,s);
+}
+
+/* ---------- Block panels ---------- */
+const panel=(svgId,top,steps,bottom)=>{
+ const [id,d]=defs(),x=34,w=272;let y=6,s=d+T(170,y+12,top,'ts','middle');y+=20;
+ steps.forEach(st=>{const h=st.d?46:30;s+=A(`170,${y} 170,${y+20}`,id);if(st.e)s+=T(178,y+14,st.e,'ts');y+=21;s+=B(x,y,w,h,st.c,st.t,st.d);y+=h;});
+ s+=A(`170,${y} 170,${y+20}`,id)+T(170,y+34,bottom,'ts','middle');put(svgId,340,y+42,s);
+};
+panel('bStd','in: 32×32×32 float',[{c:'b-std',t:'conv 3×3, 32 filters',d:'each 3×3×32: space and channels at once'},{c:'b-q',t:'batch norm'},{c:'b-q',t:'ReLU'}],'out: 32×32×32 float');
+panel('bV1','in: 32×32×32 float',[{c:'b-dw',t:'depthwise 3×3',d:'one 3×3 filter per channel: space only'},{c:'b-q',t:'batch norm'},{c:'b-q',t:'ReLU6'},{c:'b-pw',t:'pointwise 1×1, 32 filters',d:'each 1×1×32: channels only',e:'32×32×32'},{c:'b-q',t:'batch norm'},{c:'b-q',t:'ReLU6'}],'out: 32×32×32 float');
+panel('bOurs','in: 32×32×32 int8, bank 1',[{c:'b-dw',t:'depthwise 3×3',d:'(x − z_in)·w, int32 sums, 8 ch / clock'},{c:'b-q',t:'requantize',d:'+ bias, × M ≫ 31, ÷ 2^s (two roundings)'},{c:'b-q',t:'+ z_out, clamp to −128…127',d:'= ReLU6 (scale 6/255, 0 → −128)'},{c:'b-pw',t:'pointwise 1×1, 32 filters',d:'1 byte broadcast to 8 lanes',e:'int8 via bank 2'},{c:'b-q',t:'requantize',d:'+ bias, × M ≫ (31+s), one rounding'},{c:'b-q',t:'+ z_out, clamp = ReLU6'}],'out: 32×32×32 int8, bank 1');
+
+/* ---------- Figure C: engine datapath ---------- */
+{
+ const [id,d]=defs();let s=d;
+ s+=T(20,100,'On-chip activation RAM','ts');
+ s+=B(20,110,200,64,'b-mem','Image RAM (bank 0)','128×128×3 = 48 KiB')+B(20,190,200,64,'b-mem','Bank 1','64 KiB, pointwise out')+B(20,270,200,64,'b-mem','Bank 2','32 KiB, depthwise out');
+ s+=B(260,20,210,56,'b-q','Layer profile ROM','one entry per layer (30)')+B(640,20,220,56,'b-q','Weight ROM, 64-bit words','8 int8 weights per read');
+ s+=B(900,20,170,56,'b-q','Bias + qparams ROM','per channel: bias, M, s');
+ s+=B(260,180,150,80,'b-q','Address A1–A3','pixel, tap, channel');
+ s+=B(440,180,160,80,'b-q','Fetch M1–M4','byte or 8-channel word');
+ s+=A('365,76 365,178',id)+T(373,130,'per layer','ts');
+ s+=A('260,220 222,220',id)+T(228,210,'addr','ts');
+ s+=A('410,220 438,220',id);
+ s+=A('222,300 520,300 520,262',id)+T(300,292,'activations (source bank)','ts');
+ for(let k=0;k<8;k++){const y=128+k*30;s+=R(640,y,220,24,'b-pw')+T(650,y+16.5,'lane '+k,'t nost')+(k==0?T(850,y+16.5,'(x−z)·w → Σ int32','ts nost','end'):T(850,y+16.5,'× +','ts nost','end'));}
+ s+=T(750,390,'8 MAC lanes, M5–M7','t tb','middle');
+ s+=A('750,76 750,126',id)+T(758,104,'8 weights / clock','ts');
+ s+=A('600,220 638,220',id);
+ s+=B(900,150,130,50,'b-q','Shift register','M8: 8 sums')+B(900,230,170,80,'b-q','Requantizer','R1–R13, 1 lane / clock');
+ s+=A('862,175 898,175',id)+A('965,200 965,228',id)+A('1050,76 1050,228',id);
+ s+=A('985,310 985,440 120,440 120,336',id)+T(560,432,'store int8 → destination bank (the other buffer)','ts','middle');
+ put('figC',1090,456,s);
+}
+
+/* ---------- Lane modes ---------- */
+{
+ const lane=(svgId,dw)=>{const [id,d]=defs();let s=d;const x0=150,dx=42,cw=36;
+  s+=T(x0,16,dw?'weight word: channels c…c+7, one tap':'weight word: out channels o…o+7','ts');
+  for(let k=0;k<8;k++){const x=x0+k*dx;s+=B(x,24,cw,24,'b-q',(dw?'c':'o')+'+'+k)+A(`${x+cw/2},48 ${x+cw/2},76`,id)+B(x,78,cw,40,'b-pw','×+');}
+  if(dw){s+=T(20,200,'activation word','ts')+T(20,216,'(one pixel, 8 ch)','ts');
+   for(let k=0;k<8;k++){const x=x0+k*dx;s+=B(x,178,cw,24,'b-dw','c+'+k)+A(`${x+cw/2},178 ${x+cw/2},120`,id);}}
+  else{s+=B(10,170,118,40,'b-std','x[c]','1 activation byte')+`<polyline class="ln" points="128,190 ${x0+7*dx+cw/2},190"/>`;
+   for(let k=0;k<8;k++){const x=x0+k*dx+cw/2;s+=`<circle cx="${x}" cy="190" r="3" class="f-q"/>`+A(`${x},187 ${x},120`,id);}}
+  put(svgId,500,226,s);};
+ lane('laneC',0);lane('laneD',1);
+}
+
+/* ---------- Bank schedule ---------- */
+{
+ let s='';const x0=150,st=30.5,Y=[50,105,160],names=['Image RAM','Bank 1 · 64 KiB','Bank 2 · 32 KiB'];
+ Y.forEach((y,i)=>{s+=`<line x1="${x0-6}" y1="${y}" x2="${x0+30*st}" y2="${y}" class="ln" style="opacity:.35"/>`+T(8,y+4.5,names[i],'t tb');});
+ for(let i=0;i<30;i++){const x=x0+i*st+st/2,src=i==0?0:i==1?0:i%2==0?1:2,dst=i==0?0:i==1?1:i%2==0?2:1;
+  const k=i==0?'Q':i==1?'C':i==28?'M':i==29?'F':i%2==0?'D':'P',c=k=='C'?'std':k=='D'?'dw':k=='P'?'pw':'q';
+  if(i==0)s+=`<circle cx="${x}" cy="${Y[0]}" r="9" fill="none" class="s-q" stroke-width="2"/><circle cx="${x}" cy="${Y[0]}" r="4" class="f-q"/>`;
+  else s+=`<line x1="${x-7}" y1="${Y[src]}" x2="${x+7}" y2="${Y[dst]}" class="s-${c}" stroke-width="2.5"/><circle cx="${x-7}" cy="${Y[src]}" r="4" style="fill:var(--bg)" class="s-${c}" stroke-width="2"/><circle cx="${x+7}" cy="${Y[dst]}" r="4.5" class="f-${c}"/>`;
+  s+=`<text x="${x}" y="196" text-anchor="middle" class="t tb nost f-${c}">${k}</text>`+(i%5==0?T(x,214,String(i),'ts','middle'):'');}
+ s+=T(8,214,'layer','ts');
+ put('figB',1090,224,s);
+}
+
+/* ---------- System path ---------- */
+{
+ const [id,d]=defs();let s=d;
+ const bx=[['b-q','Browser upload','320×320 image',130],['b-q','ESP32-S3','Wi-Fi to SPI bridge',130],['b-q','Downscaler','5:2 area filter → 128²',160],['b-hot','CNN core','30 layers, 8 lanes',140],['b-q','MicroBlaze','argmax of 4 scores',150],['b-q','LCD','label + scores',100]];
+ const lb=['Wi-Fi','SPI','128²×3','4 × int8','result'];let x=10;const y=30,h=56,xs=[];
+ bx.forEach((b,i)=>{xs.push(x);s+=B(x,y,b[3],h,b[0],b[1],b[2]);if(i<bx.length-1){s+=A(`${x+b[3]},${y+h/2} ${x+b[3]+54},${y+h/2}`,id)+T(x+b[3]+28,y+h/2-8,lb[i],'ts','middle');}x+=b[3]+56;});
+ s+=B(xs[1],124,140,44,'b-q','OV5640 camera')+A(`${xs[1]+140},146 ${xs[2]+80},146 ${xs[2]+80},${y+h+2}`,id)+T(xs[1]+150,138,'live frames','ts');
+ put('figD',1100,180,s);
+}
+}
+</script>
+</body>
+</html>
