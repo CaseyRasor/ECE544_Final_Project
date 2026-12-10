@@ -26,6 +26,12 @@
  *    of the access that changed it, so it has settled when the CPU sees ACK.
  *  o Reset: i_reset is synchronized into the CNN domain (assert and release).
  *
+ * Toggle handshake in short: the sender holds its data registers steady and
+ * inverts a single "toggle" bit.  Only that one bit crosses through a
+ * two-flop synchronizer; the receiver notices "toggle != last seen", copies
+ * the (by now long-stable) data registers, and answers with its own toggle.
+ * Multi-bit data therefore never has to be synchronized bit by bit.
+ *
  * The XDC limits the paths between the two clocks with set_max_delay
  * -datapath_only; the synchronizer flip-flops are ASYNC_REG.
  */
@@ -64,13 +70,15 @@ module wb_cnn_cdc (
     reg        b_req_tgl;		// flips once per request
     reg        b_busy;		// a request is in flight
     reg        b_q_v;		// queued request
+    // r_*: the request handed to the CNN side (stable while b_busy);
+    // q_*: one request waiting behind it.
     reg        r_we,  q_we;
     reg [31:0] r_addr, r_data, q_addr, q_data;
     reg [3:0]  r_sel, q_sel;
     reg [31:0] c_rdata;		// CNN side: read data, stable after ack_tgl flips
     reg        c_ack_tgl;
     (* ASYNC_REG = "TRUE" *) reg [1:0] b_ack_sync;
-    reg        b_ack_seen;
+    reg        b_ack_seen;		// last ack toggle value acted on
     wire       b_ack_new = b_ack_sync[1] != b_ack_seen;
 
     always @(posedge i_clk) begin
@@ -113,6 +121,7 @@ module wb_cnn_cdc (
     // ------------------------------------------------------------------
     (* ASYNC_REG = "TRUE" *) reg [1:0] c_req_sync;
     reg        c_req_seen;
+    // The replayed Wishbone request: CYC held until ACK, STB for one clock.
     reg        c_cyc, c_stb, c_we;
     reg [31:0] c_addr, c_data;
     reg [3:0]  c_sel;
@@ -144,6 +153,8 @@ module wb_cnn_cdc (
     // ------------------------------------------------------------------
     // Image stream: 2-entry queue on the bus side, toggle handshake
     // ------------------------------------------------------------------
+    // b_px_word is in flight (b_px_busy) until the CNN side's ack toggle
+    // returns; b_px_q holds one more word that arrives meanwhile.
     reg        b_px_tgl, b_px_busy, b_px_q_v;
     reg [31:0] b_px_word, b_px_q;
     reg        c_px_ack_tgl;

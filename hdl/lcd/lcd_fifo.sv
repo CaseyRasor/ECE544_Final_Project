@@ -133,6 +133,10 @@ module lcd_afifo #(
 
     localparam int P = LG + 1;			// pointer width (one wrap bit)
 
+    // Gray code: consecutive values differ in exactly one bit, so a pointer
+    // sampled by the other clock mid-change reads as either the old or the
+    // new value, never as an unrelated one.  b2g / g2b convert to and from
+    // ordinary binary.
     function automatic logic [P-1:0] b2g(input logic [P-1:0] b);
         return b ^ (b >> 1);
     endfunction
@@ -155,6 +159,9 @@ module lcd_afifo #(
     //--------------------------------------------------------------------------
     // write side
     //--------------------------------------------------------------------------
+    // wbin/wgray: write pointer; rbin_w: read pointer as seen by the write
+    // side; fptr: where the read pointer must jump on a flush; freq: flush
+    // request toggle.
     logic [P-1:0] wbin, wgray, rbin_w, fptr;
     (* ASYNC_REG = "TRUE" *) logic [P-1:0] rgray_s1, rgray_s2;
     (* ASYNC_REG = "TRUE" *) logic         fack_s1, fack_s2, rbusy_s1, rbusy_s2;

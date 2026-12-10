@@ -129,6 +129,8 @@ module mbc_wb_nexys4DDR (
     wire locked;		// PLL locked from clock generator (covers all four clocks)
     wire m_wb_reset;	// Wishbone bus reset from AXI/Wishbone bus bridge 
 
+    // The system stays in reset until the board button is released and the
+    // clock generator has locked.
     wire sysreset_n = CPU_RESETN & locked;
     wire wb_reset = ~sysreset_n | m_wb_reset;	// Wishbone bus reset is asserted high
       
@@ -207,6 +209,7 @@ module mbc_wb_nexys4DDR (
     wire [3:0]  m_wb_sel;
     wire m_wb_stall;  // backpressure while a peripheral request awaits ACK (wb_mux)
     wire wb_irq0, wb_irq1, wb_irq2, wb_irq3;
+    // No bus errors: unmapped regions are ACKed by the wb_err slave instead.
     assign m_wb_err = 1'b0;
     
     // turn the word_aligned wb address into the byte aligned address the wb peripherals expect

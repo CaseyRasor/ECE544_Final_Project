@@ -85,11 +85,14 @@ module jpeg_raster #(
         wtarget <= 13'(i_width[8:0] * wrows_q);
     end
 
+    // Back-pressure: the decoder waits while the slot it must write is
+    // still full (not yet read out).
     wire wslot_free = !full[ws_slot];
     assign o_px_accept = wslot_free;
     wire wr = i_px_valid && wslot_free;
     wire [AW-1:0] waddr = AW'(ws_slot * SLOTW + i_y[3:0] * ROWW + i_x[15:1]);
     wire [15:0] wdata = {i_r[7:3], i_g[7:2], i_b[7:3]};
+    // RGB888 -> RGB565 by truncation; strip_written = this is the strip's last pixel.
     wire strip_written = wr && (wcount + 13'd1 == wtarget);
 
     always_ff @(posedge i_clk) begin
@@ -111,6 +114,8 @@ module jpeg_raster #(
         else if (wr) begin
             if (ws == 0 && wcount == 0)
                 rows_left_w <= i_height;
+            // Sanity checks: inside the image, even width, the current strip,
+            // and each odd pixel right after its even partner.
             if (i_x >= MAXW || i_x >= i_width || i_width[0] || i_y[15:4] != ws ||
                 (i_x[0] && (even_x != i_x - 16'd1 || even_y != i_y)))
                 o_error <= 1'b1;
@@ -143,6 +148,8 @@ module jpeg_raster #(
     wire [4:0] rrows = (rows_left_r >= 16) ? 5'd16 : rows_left_r[4:0];
     wire fire     = o_valid && i_ready;
     wire can_read = started && full[rs_slot];
+    // issue: read the next word now (nothing held, or the held word's last
+    // byte is leaving this clock).
     wire issue    = can_read && (!q_valid || (fire && byte_sel == 2'd3));
     wire last_wd  = (rx == i_width[8:1] - 8'd1);
     wire last_row = (rrow == rrows - 5'd1);
@@ -198,6 +205,7 @@ module jpeg_raster #(
                     rx    <= rx + 1'b1;
                     raddr <= raddr + 1'b1;
                 end
+                // End of a row: skip the unused part of the MAXW-wide row.
                 else if (!last_row) begin
                     rx    <= '0;
                     rrow  <= rrow + 1'b1;

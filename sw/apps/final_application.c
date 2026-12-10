@@ -170,17 +170,36 @@
 #include "xparameters.h"
 #include "xstatus.h"
 
+/*
+ * Map of this file (in order):
+ *   configuration and constants ........ timing, LCD layout, switch bits,
+ *                                        ESP32 link status / mailbox codes
+ *   global state ....................... frame buffers, demo mode, CRC tables
+ *   small helpers ...................... string building, stopwatch, CRC-32
+ *   LCD and 7-segment drawing .......... result bands, timing digits
+ *   link helpers ....................... exact-length reads from the SPI link
+ *   camera stream to the ESP32 ......... raw / JPEG frames for website viewers
+ *   image receive paths ................ RGB565 / RGB888 / JPEG, hardware or
+ *                                        software decode and downscale
+ *   CNN ................................ hardware run + optional software CNN
+ *   browser video ...................... pipelined receive / classify / draw
+ *   camera mode ........................ live view, live CNN, capture, zoom
+ *   board-test console ................. "@sw", "@btn", "@state" commands
+ *   tasks and main() ................... FreeRTOS setup, interrupt wiring
+ */
+
 /* ---------------- configuration ---------------- */
 
 #define IMAGE_HOLD_MS       3000U       /* how long each result stays up */
 #define IMAGE_TIMEOUT_MS    2000U       /* give up if no data arrives for this long */
-#define CNN_TIMEOUT_MS      3000U
+#define CNN_TIMEOUT_MS      3000U       /* give up on the hardware CNN after this */
 
-#define IMG_W               320U
+#define IMG_W               320U        /* every uploaded / camera image is 320x320 */
 #define IMG_H               320U
 #define IMG_ROW_BYTES       (IMG_W * 3U)                    /* maximum: RGB888 */
-#define CNN_W               CNN_INPUT_WIDTH
-#define AREA_GROUP          5U
+#define CNN_W               CNN_INPUT_WIDTH                 /* 128 */
+#define AREA_GROUP          5U          /* 320 -> 128: each CNN pixel averages 2.5 x 2.5 image pixels;
+                                         * the software downscaler works in groups of 5 */
 
 /* Portrait: the landscape-flipped picture the other apps use, turned 90
  * degrees clockwise (each rotation step turns it 90 degrees clockwise).  If
@@ -368,6 +387,12 @@ static u8   cnn_img[CNN_INPUT_BYTES];                    /* 128 x 128 x RGB888 *
 
 /* ---------------- small string helpers (avoid pulling in snprintf) ---------------- */
 
+/*
+ * A fixed 64-byte string builder.  Each s_*() appends to the buffer and keeps
+ * it NUL-terminated; text that does not fit is silently cut off.  Used to
+ * format LCD labels and ESP32 replies without the code size and stack of
+ * the C library's printf family.
+ */
 typedef struct { char buf[64]; u32 n; } Str;
 
 static void s_reset(Str *s) { s->n = 0; s->buf[0] = '\0'; }
@@ -376,6 +401,7 @@ static void s_str(Str *s, const char *t)
     while (*t && s->n < sizeof(s->buf) - 1) s->buf[s->n++] = *t++;
     s->buf[s->n] = '\0';
 }
+/* Unsigned decimal: digits are produced in reverse, then copied in order. */
 static void s_uint(Str *s, u32 v)
 {
     char tmp[11]; int i = 0;
@@ -387,6 +413,7 @@ static void s_int(Str *s, s32 v)
 {
     if (v < 0) { s_str(s, "-"); s_uint(s, (u32)(-v)); } else s_uint(s, (u32)v);
 }
+/* Eight lowercase hex digits, most significant first (for CRC values). */
 static void s_hex8(Str *s, u32 v)
 {
     for (int i = 28; i >= 0; i -= 4) {
@@ -412,9 +439,11 @@ static void stopwatch_init(void)
     Xil_Out32(SW_BASE + TMR_TCSR1, TCSR_ENT | TCSR_ARHT);   /* count up, free-running */
 }
 
+/* Current stopwatch count (100 MHz ticks). */
 static inline u32 stopwatch_now(void) { return Xil_In32(SW_BASE + TMR_TCR1); }
 
 /* Elapsed counts -> tenths of a millisecond (wrap-safe for < 42 s). */
+/* (Rounded: half a tenth is added before dividing by counts per tenth.) */
 static u32 to_ms10(u32 from, u32 to)
 {
     return (to - from + (SW_HZ / 20000U)) / (SW_HZ / 10000U);
@@ -423,6 +452,13 @@ static u32 to_ms10(u32 from, u32 to)
 /* ---------------- CRC-32 (zlib), same as fpga_crc32() on the ESP32 ---------------- */
 
 /* CRC-32 tables (slice-by-4) and the RGB565 channel expansion tables. */
+/*
+ * crc_tab[0] is the classic byte-at-a-time table for the reflected zlib
+ * polynomial 0xEDB88320.  crc_tab[t] is the effect of a byte followed by t
+ * zero bytes, which lets crc_update_words() fold four bytes per step.
+ * exp5 / exp6 widen 5- and 6-bit RGB565 channels to 8 bits by repeating
+ * the top bits into the bottom (so 31 -> 255 and 0 -> 0 exactly).
+ */
 static void crc_init(void)
 {
     for (u32 i = 0; i < 256U; i++) {
@@ -482,6 +518,7 @@ static void lcd_box(s32 x, s32 y, s32 w, s32 h, const char *text, u16 fg, u32 sc
     MBWB_LCD_drawString(x + (w - tw) / 2, y + (h - th) / 2, buf, fg, LCD_BG, scale);
 }
 
+/* Idle screen shown in Wi-Fi mode while no image is being processed. */
 static void lcd_waiting(void)
 {
     if (!lcd_ok) return;
@@ -536,6 +573,8 @@ static void lcd_ms(Str *s, u32 ms10)
 }
 
 /* Bottom band after classification. */
+/* Three columns: verdict | receive (or capture) and CNN times | the four
+ * class scores. */
 static void lcd_bottom_result(const char *verdict, u16 color, u32 rx_ms10, u32 cnn_ms10,
                              const s32 *scores)
 {
@@ -574,6 +613,7 @@ static void sseg_err(MBWB_SSEG_banks_t bank)
                                  MBWB_SSEG_CC_LCR, MBWB_SSEG_DP_NONE);
 }
 
+/* One bank: all four digits off. */
 static void sseg_blank(MBWB_SSEG_banks_t bank)
 {
     (void)MBWB_SSEG_setAllDigits(bank, SS_BLANK, SS_BLANK, SS_BLANK, SS_BLANK,
@@ -620,6 +660,9 @@ static RxTiming rx_t;
 /* ---------------- link helpers ---------------- */
 
 /* Read exactly len bytes; false if nothing arrives for IMAGE_TIMEOUT_MS. */
+/* got_total accumulates the bytes received (for the IMAGE reply even after
+ * a timeout).  Time spent copying and time spent waiting are charged to
+ * rx_t.fifo and rx_t.wait for the console's timing breakdown. */
 static bool read_exact(u8 *buf, u32 len, u32 *got_total)
 {
     u32 got = 0;
@@ -712,8 +755,8 @@ static void print_rx_timing(u32 index, u32 total)
  * <quality>\r\n" and the JPEG file.  The CNN keeps classifying through
  * cls_step's own captures.
  */
-#define STREAM_BYTES        (IMG_W * IMG_H * 2U)
-#define STREAM_KEEP_MS      2000U
+#define STREAM_BYTES        (IMG_W * IMG_H * 2U)        /* one raw RGB565 frame */
+#define STREAM_KEEP_MS      2000U       /* keep streaming this long after the last MBOX_STREAM */
 #define STREAM_QUALITY      70U         /* hardware JPEG quality until the ESP32 sends one */
 static u32  stream_buf[2][IMG_W * IMG_H / 2U] __attribute__((aligned(4)));
 static bool stream_full[2];             /* captured, not sent yet */
@@ -741,6 +784,11 @@ static u32  cam_max_zoom(void);
 static u32  stx_head_len, stx_head_sent, stx_sent, stx_last;
 static u32  stream_sent, stream_aborts, stream_cap_bad;
 
+/*
+ * If no frame is being sent, pick the oldest full stream buffer (lowest
+ * sequence number), build its text header in stx_head and make it current.
+ * The header is sent first, then the frame bytes, by stream_pump_once().
+ */
 static void stream_start_next(void)
 {
     int b = -1;
@@ -783,6 +831,9 @@ static void stream_start_next(void)
  * emptied) so replies are not held up. */
 static void jpeg_drain(void);
 
+/* One pass: collect finished encoder output, start a frame if none is in
+ * flight, then push header bytes and frame bytes as space allows.  Returns
+ * true if anything moved (the caller loops while it does). */
 static bool stream_pump_once(void)
 {
     jpeg_drain();
@@ -822,6 +873,8 @@ static bool stream_pump_once(void)
 #define STREAM_PUMP_MS      4U
 #define STREAM_IDLE_US      1000U
 
+/* Called once per camera-loop pass: keep the TX FIFO topped up for at most
+ * STREAM_PUMP_MS, returning early once the ESP32 stops reading. */
 static void stream_pump(void)
 {
     const u32 t0 = stopwatch_now();
@@ -862,9 +915,17 @@ static u32  jpg_len;                    /* its JPG_LEN once known, else 0 */
 static u32  jpg_frames, jpg_drops, jpg_bad, jpg_resyncs;
 static void jpeg_stop(void);
 
+/* The stream uses the hardware encoder if the bitstream has it and SW5 is down. */
 static bool stream_hw_jpeg(void) { return jpg_hw && (switches() & SW_RAW_STREAM) == 0U; }
 static int  stream_free_buffer(void);
 
+/*
+ * Move encoder output into stream buffers (never blocks).  Each pass reads
+ * the words waiting; once the frame's length (JPG_LEN) is known, it reads
+ * exactly the rest of that frame, then completes the file (header in front,
+ * EOI behind) and marks the buffer full for stream_pump_once().  Bounded to
+ * 64 passes so the camera loop is never held up for long.
+ */
 static void jpeg_drain(void)
 {
     if (!jpg_on) return;
@@ -949,6 +1010,8 @@ static void jpeg_stop(void)
     jpg_words = jpg_len = 0U;
 }
 
+/* Send a text reply to the ESP32.  Any camera frame being sent is finished
+ * first, so the text can never land in the middle of a frame's bytes. */
 static void reply(const char *text)
 {
     stream_finish();
@@ -993,6 +1056,7 @@ static void tx_test(u32 n)
                (unsigned long)n, r.buf, (unsigned long)(ms10 ? (sent * 10U) / ms10 : 0U));
 }
 
+/* Reply "<tag> <index> <first> <second>\r\n" (e.g. the TIMING line). */
 static void reply_timing(const char *tag, u32 index, u32 first, u32 second)
 {
     Str r;
@@ -1004,6 +1068,9 @@ static void reply_timing(const char *tag, u32 index, u32 first, u32 second)
 }
 
 /* The user status word: status in the low byte, the LCD counter above. */
+/* (The ESP32 reads this word in every SPI transaction header.  A critical
+ * section keeps link_status and the hardware register in step, because the
+ * display task updates the counter part.) */
 static void set_link_status(u16 status)
 {
     taskENTER_CRITICAL();
@@ -1018,6 +1085,8 @@ static void set_link_status(u16 status)
 static volatile u32 t_irq;
 
 /* Level-sensitive IRQ: clear the cause in the CNN before returning. */
+/* Records the finish time and the causes (bit 0 done, bit 1 error), then
+ * wakes the image task, which is blocked in ulTaskNotifyTake(). */
 static void cnn_isr(void *unused)
 {
     BaseType_t wake = pdFALSE;
@@ -1029,6 +1098,8 @@ static void cnn_isr(void *unused)
     portYIELD_FROM_ISR(wake);
 }
 
+/* Check the CNN's ID register, mask and clear its interrupts, and hook
+ * cnn_isr() to its INTC input.  False if the bitstream has no CNN. */
 static bool cnn_init(void)
 {
     u32 id = MBWB_CNN_Read(CNN_ID);
@@ -1047,6 +1118,16 @@ static bool cnn_init(void)
 
 /* 320 to 128 uses two output bins per five source samples. The center
  * sample contributes once to each bin, and other samples count twice. */
+/*
+ * Software version of the area filter (used when the hardware downscaler is
+ * not, e.g. the software JPEG path).  Each output pixel covers 2.5 x 2.5
+ * source pixels.  Weights 2,2,1 horizontally (done by the caller) and 2,2,1
+ * vertically (here) give a total weight of 5 x 5 = 25, hence "/ 25" with
+ * rounding (+12).  `phase` is the source row within its group of five:
+ *   rows 0, 1 accumulate into bin A;  row 2 completes bin A (weight 1) and
+ *   starts bin B;  rows 3, 4 accumulate into bin B and row 4 completes it.
+ * Only on completing rows is `out` non-NULL.
+ */
 static void downscale_column(u32 column, u32 phase, u8 *out, u32 r, u32 g, u32 b)
 {
     const u32 weight = phase == 2U ? 1U : 2U;
@@ -1063,6 +1144,10 @@ static void downscale_column(u32 column, u32 phase, u8 *out, u32 r, u32 g, u32 b
     acc_b[column] = (u16)(phase == 2U ? b : sum_b);
 }
 
+/* Feed one 320-pixel source row (RGB565, or RGB888 in row_bytes when depth
+ * is 24) into the software downscaler.  Rows 2 and 4 of each group of five
+ * produce a finished 128-pixel row in cnn_img.  `fast` uses the expansion
+ * lookup tables instead of computing them. */
 static void downscale_row(u32 row, u32 depth, const u16 *row565, bool fast)
 {
     const u32 phase = row % AREA_GROUP;
@@ -1083,6 +1168,8 @@ static void downscale_row(u32 row, u32 depth, const u16 *row565, bool fast)
                 rgb[2][k] = fast ? exp5[b] : (b << 3) | (b >> 2);
             }
         }
+        /* Five source columns -> two output columns: pixels 0,1 (x2) + 2 (x1),
+         * and 3,4 (x2) + 2 (x1). */
         u32 column = 2U * (x / AREA_GROUP);
         for (u32 half = 0; half < 2U; half++) {
             u32 first = half == 0U ? 0U : 3U;
@@ -1171,6 +1258,7 @@ static void read_mode(u32 index)
 static u8  sw_img[CNN_INPUT_BYTES];     /* the CNN input, read back from the CNN */
 static u32 sw_ticks[SWCNN_TICKS];
 
+/* Clock callback for sw_cnn_run()'s per-layer profiling. */
 static uint32_t sw_clock(void) { return stopwatch_now(); }
 
 /* Software CNN on rgb; *counts = stopwatch counts for the whole network. */
@@ -1368,6 +1456,18 @@ static void cnn_result(u32 index, u32 label, u32 t_start, u32 t_rx, u32 t_cnn,
     if (!cam_shot) image_hold();
 }
 
+/*
+ * One raw image upload (RGB565 or RGB888, depth 16 / 24), row by row:
+ *   1. prepare: LCD bands, reset the downscaler / CRC, ABORT any CNN load,
+ *      then set STATUS_IMAGE so the ESP32 starts sending;
+ *   2. per row: read it from the link (as ready-made RGB565 pixel pairs when
+ *      the hardware CRC / downscaler make the raw bytes unnecessary), CRC it
+ *      in software if needed, store it in the frame buffer, and downscale it
+ *      in software if the hardware downscaler is off;
+ *   3. reply "IMAGE <i> <bytes> bytes crc32=<hex>" so the ESP32 can verify;
+ *   4. START the CNN, draw the frame on the LCD while it runs, print the
+ *      receive timing breakdown, then report the result in cnn_result().
+ */
 static void receive_image(u32 index, u32 label, u32 depth)
 {
     /* Bytes per row on the wire: 640 (RGB565) or 960 (RGB888), no padding. */
@@ -1540,6 +1640,8 @@ static void receive_image(u32 index, u32 label, u32 depth)
     bool classify = ok && cnn_ok;
     u32 t_cnn = t_rx;
     if (classify) {
+        /* Clear stale interrupt causes and any stale task notification, so
+         * the next notification can only come from this run. */
         MBWB_CNN_Write(CNN_IRQ_STATUS, 3U);
         (void)ulTaskNotifyTake(pdTRUE, 0);
         irq_causes = 0U;
@@ -1672,6 +1774,8 @@ static u32 jpeg_finish(u32 len, bool *ok, u32 *got)
     return MBWB_ESPSPI_getCrc();
 }
 
+/* "IMAGE <i> <bytes> bytes crc32=<hex>" for a JPEG upload (same receipt
+ * as receive_image() sends for raw images). */
 static void jpeg_receipt(u32 index, u32 got, u32 crc)
 {
     Str s;
@@ -1734,6 +1838,14 @@ static bool receive_jpeg_soft(u32 index, u32 len, u32 *got)
     return true;
 }
 
+/*
+ * One JPEG photo upload (mailbox format 0x4A).  The CPU reads the 8-byte
+ * stream header ("JPEG" + length) itself; then either the link's hardware
+ * decoder takes the file bytes straight off the wire (decoding into the
+ * frame buffer via the pixel FIFO and into the CNN input via the
+ * downscaler), or, with SW2 up, the whole file is read into DDR2 and decoded
+ * by sw_jpeg.c.  Both paths end in jpeg_classify().
+ */
 static void receive_jpeg(u32 index, u32 label)
 {
     u32 got = 0U;
@@ -2037,12 +2149,16 @@ static u8 buttons_pressed(void)
     return p;
 }
 
+/* LCD speed in camera mode.  The LCD clock and the camera's line period must
+ * match (a 25 MHz LCD needs twice the line time), so these helpers return
+ * the matching pair for the SW13 setting latched by cam_apply_speed(). */
 static bool cam_lcd_slow;               /* SW13 up when the live view started */
 static u32 cam_line_us(void) { return cam_lcd_slow ? CAM_LINE_US_SLOW : CAM_LINE_US; }
 static u8  cam_lcd_div(void) { return cam_lcd_slow ? CAM_LCD_CLKDIV_SLOW : CAM_LCD_CLKDIV; }
 static const char *cam_lcd_mhz(void) { return cam_lcd_slow ? "25" : "50"; }
 /* SW13 moved since cam_apply_speed() */
 static bool cam_speed_moved(void) { return ((switches() & SW_LCD_SLOW) != 0U) != cam_lcd_slow; }
+/* Closest zoom level the sensor can time at the current line period. */
 static u32 cam_max_zoom(void)  { return MBWB_CAM_ov5640MaxZoom(cam_line_us()); }
 
 /* Console: what the peripheral measures (bring-up: is the camera's timing right?) */
@@ -2112,6 +2228,7 @@ static void cam_top(const char *label, const char *value)
     lcd_box(half, 30, half, 40, s.buf, LCD_TEXT, 2U);
 }
 
+/* Bottom band during live view: the button and switch help. */
 static void cam_help(void)
 {
     if (!lcd_ok) return;
@@ -2175,6 +2292,7 @@ static void cam_apply_speed_ex(bool sensor)
         cam_frames_resume(MBWB_CAM_ov5640SetLineTime(cam_line_us()));    /* + zoom window */
     }
 }
+/* Usual form: also re-program the sensor's line timing. */
 static void cam_apply_speed(void) { cam_apply_speed_ex(true); }
 
 /* Live view: count and time this frame's draw; once a second show the rate
@@ -2277,6 +2395,13 @@ static void cv_text(u16 *px, u32 x, u32 y, const char *t, u16 fg)
     }
 }
 
+/*
+ * SW4 up ("what the CNN sees"): build a frame showing the 128x128 CNN input,
+ * read back from the CNN's image RAM and enlarged 2x, with one bar per class
+ * underneath (score -128..127 mapped to the bar length; the yellow tick marks
+ * CAM_NO_ANIMAL_SCORE; the winning class in green).  The frame goes to the
+ * display task like any other.
+ */
 static void cv_render(void)
 {
     if (!lcd_ok) return;
@@ -2564,6 +2689,8 @@ static bool       stream_req;
 static TickType_t stream_req_t;
 static s32        stream_viewers = -1;
 
+/* Stream frames only while: someone is watching (keep-alive seen within
+ * STREAM_KEEP_MS), the camera is live, and SW14 allows it. */
 static bool stream_wanted(void)
 {
     return stream_req && cam_state == CAM_LIVE && cam_periph_ok &&
@@ -2571,6 +2698,8 @@ static bool stream_wanted(void)
            (xTaskGetTickCount() - stream_req_t) < pdMS_TO_TICKS(STREAM_KEEP_MS);
 }
 
+/* A stream buffer that is not full, not being sent and not being filled by
+ * the encoder; -1 if there is none. */
 static int stream_free_buffer(void)
 {
     for (int i = 0; i < 2; i++)
@@ -2578,6 +2707,8 @@ static int stream_free_buffer(void)
     return -1;
 }
 
+/* Start or stop the hardware JPEG encoder to match stream_wanted() and
+ * SW5, and reload its tables when the website asks for a new quality. */
 static void jpeg_control(void)
 {
     const bool want = stream_wanted() && stream_hw_jpeg();
@@ -2822,6 +2953,12 @@ static void cam_health_restart(u32 delay_ms)
     cam_health_bad   = 0U;
 }
 
+/*
+ * The camera stopped delivering good frames (cable, power glitch, sensor
+ * lock-up): stop everything that depends on it, set the sensor up again and
+ * go live.  If that fails too, show "Camera lost" and let cam_health_step()
+ * retry after CAM_RETRY_MS.
+ */
 static void cam_recover(const char *why)
 {
     video_display_wait(&video_display);
@@ -2970,6 +3107,8 @@ static void cam_leave(void)
     xil_printf("=== Wi-Fi image mode (SW15 down) ===\r\n");
 }
 
+/* BTNL (dir < 0) / BTNR (dir > 0): one zoom level out / in, within the
+ * levels the current line time allows. */
 static void cam_zoom_step(int dir)
 {
     if (cam_tp) {
@@ -3238,6 +3377,14 @@ static void test_state(void)
                (unsigned long)jpg_resyncs);
 }
 
+/*
+ * One board-test console command (the leading '@' already removed):
+ *   "sw XXXX"  override the switches with hex XXXX ("sw -" back to the board)
+ *   "btn C"    press button C, U, D, L or R for one read (camera mode only)
+ *   "state"    print the application state for scripts/board_test
+ * Replies start with "@ok" / "@err" (or "@state") so the test script can
+ * parse them.
+ */
 static void test_command(const char *c)
 {
     if (c[0] == 's' && c[1] == 'w' && c[2] == ' ') {
@@ -3503,6 +3650,9 @@ static void cache_tasks_set(bool on)
 #define CACHE_TASKS(on)     do { } while (0)
 #endif
 
+/* SW3 down: instruction and data caches on (invalidate first so no stale
+ * lines are used).  caches_disable() flushes the data cache before turning
+ * it off, so DDR2 holds everything the CPU wrote. */
 static void caches_enable(void)
 {
     CACHE_IRQ_OFF();
@@ -3534,6 +3684,14 @@ static void caches_disable(void)
     caches_on = false;
 }
 
+/*
+ * Entry point: caches on, CNN interrupt masked, frame-buffer queues created,
+ * then two FreeRTOS tasks of equal priority:
+ *   display_task  draws frames handed over through video_display
+ *   image_task    everything else: peripheral setup, the ESP32 link, the
+ *                 camera, the CNN, the switches and the console
+ * vTaskStartScheduler() does not return unless FreeRTOS runs out of memory.
+ */
 int main(void)
 {
     caches_enable();

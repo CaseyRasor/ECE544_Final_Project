@@ -182,6 +182,9 @@ module wb_lcd #(
     logic bus_space;
     assign bus_space = !fifo_full && !i_ext_wr;
 
+    // FIFO write priority: camera (external port, cannot wait) > a pending
+    // bus push > a new bus push.  A bus push that loses waits in pend_entry
+    // with its ACK held back.
     always_comb begin
         fifo_wr  = 1'b0;
         fifo_din = bus_entry;
@@ -317,6 +320,7 @@ module wb_lcd #(
     //--------------------------------------------------------------------------
     assign LCD_RST_N = ~ctrl_rst;
     assign LCD_BL    = ctrl_bl;
+    // IRQ (level): enabled and everything sent (FIFO empty, engine idle).
     assign o_irq     = ctrl_irq_en && !busy;
 
 endmodule: wb_lcd

@@ -15,6 +15,9 @@ FIXTURES = CNN / "build" / "fixtures"
 
 
 def main():
+    # Refuse a fixture header built for a different model: its model hash must
+    # match the RTL profile, and its CRC must match the weight ROM the
+    # bitstream is built with.
     profile = json.loads((CNN / "rtl/generated/profile.json").read_text(encoding="utf-8"))
     fixture = json.loads((FIXTURES / "metadata.json").read_text(encoding="utf-8"))
     header = FIXTURES / "cnn_test_images.h"

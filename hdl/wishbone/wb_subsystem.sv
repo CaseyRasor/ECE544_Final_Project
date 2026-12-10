@@ -24,6 +24,13 @@
  *
  * Interrupts: o_irq0 = board I/O, o_irq1 = LCD, o_irq2 = ESP32 SPI link, o_irq3 = CNN
  *
+ * Besides the bus, three point-to-point paths connect peripherals directly,
+ * so image data never has to pass through the CPU:
+ *	o camera -> LCD transmit FIFO   (live view: cam_lcd_wr / cam_lcd_entry,
+ *	                                 with the FIFO's full/level as back-pressure)
+ *	o camera -> ESP link downscaler (captured frame bytes: cam_ds_*)
+ *	o downscaler -> CNN image RAM   (128x128 RGB words: ds_we / ds_word)
+ *
  * This wrapper is customized for the Digilent Nexys A7 (Nexys 4 DDR) board
  * 
  */
@@ -160,7 +167,7 @@ module wb_subsystem (
     output logic       CAM_SIOD_LOW;	// 1: pull SIOD low
     input  logic       CAM_SIOD;	// SIOD pin, read back
 
-    // debug outputs
+    // debug outputs (not driven in this design; left unconnected at the top)
     output logic [31:0] wb_debug;
 	
     // ------------------------------------------------------------
@@ -554,7 +561,7 @@ module wb_subsystem (
 	.o_ds_byte(cam_ds_byte)
     );
 
-    // IRQs
+    // IRQs (the camera has none: software polls it)
     assign o_irq0 = boardio_irq;
     assign o_irq1 = lcd_irq;
     assign o_irq2 = esp_irq;

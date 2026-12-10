@@ -12,6 +12,18 @@
  * jidctint.c (13-bit constants, 2 extra bits between the passes).  Per MCU:
  * replicate the subsampled chroma and convert JFIF YCbCr to RGB565 with
  * 16-bit fixed-point factors.
+ *
+ * Role in the project: this is the software fallback for the FPGA's hardware
+ * JPEG decoder (hdl/jpeg/).  With SW2 up, final_application.c receives the
+ * compressed upload into DDR2 and calls sw_jpeg_decode() instead, so the two
+ * paths can be timed against each other.
+ *
+ * Supported: baseline / extended-Huffman 8-bit JPEG, 1 (grey) or 3 (YCbCr)
+ * components, sampling factors 1 or 2, one interleaved scan, restart markers.
+ * Not supported: progressive, lossless, arithmetic coding, 12-bit samples.
+ *
+ * The decoder keeps all its state in file-scope statics (it is not reentrant);
+ * only one task calls it at a time.
  */
 /* SPDX-License-Identifier: MIT */
 
@@ -29,8 +41,14 @@ static const u8 ZZ[64] = {
     58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63
 };
 
+/*
+ * Huffman codes of up to LOOK_BITS bits are decoded with a single table lookup
+ * on the next 9 bits of the stream; the rare longer codes fall back to the
+ * canonical bit-by-bit search using maxcode[] (JPEG spec Annex F.2.2.3).
+ */
 #define LOOK_BITS 9
 
+/* One decoded Huffman table (DHT segment). */
 typedef struct {
     bool  defined;
     u8    look_len[1 << LOOK_BITS];     /* 0: code longer than LOOK_BITS */
@@ -40,11 +58,18 @@ typedef struct {
     u8    vals[256];
 } Huff;
 
+/*
+ * One colour component from the SOF header.
+ *   id     component identifier (matched against the SOS header)
+ *   h, v   horizontal / vertical sampling factors (blocks per MCU)
+ *   tq     quantisation table index; td / ta  DC / AC Huffman table index
+ */
 typedef struct {
     u8  id, h, v, tq, td, ta;
     s32 pred;                           /* DC predictor */
 } Comp;
 
+/* Decoder state parsed from the marker segments of the current image. */
 static u16  qt[4][64];                  /* natural order */
 static bool qt_defined[4];
 static Huff hdc[4], hac[4];
@@ -60,10 +85,17 @@ static u32 bitbuf;                      /* MSB-aligned */
 static s32 bitcnt;
 static bool at_marker;                  /* a marker was reached: feed zero bits */
 
-static u32 (*clk)(void);
+static u32 (*clk)(void);                /* optional profiling clock */
 
 /* ---------------- bit reader ---------------- */
 
+/*
+ * Top up bitbuf so it holds at least 25 valid bits.  Bytes are appended below
+ * the bits already present (the buffer is MSB-aligned).  JPEG byte stuffing is
+ * undone here: a 0xFF data byte is always followed by 0x00, which is skipped.
+ * 0xFF followed by anything else is a marker (end of scan or RSTn): from then
+ * on zero bits are supplied, and the marker itself is left for the caller.
+ */
 static void bits_fill(void)
 {
     while (bitcnt <= 24) {
@@ -83,6 +115,7 @@ static void bits_fill(void)
     }
 }
 
+/* Remove and return the next n bits (n <= 16) of the entropy-coded stream. */
 static inline u32 bits_get(u32 n)
 {
     u32 v;
@@ -95,6 +128,11 @@ static inline u32 bits_get(u32 n)
 }
 
 /* the decoded value of an n-bit magnitude field */
+/*
+ * JPEG's EXTEND procedure (spec F.2.2.1): n-bit values whose top bit is 0 encode
+ * negative numbers, e.g. for n = 3 the codes 000..011 mean -7..-4 and 100..111
+ * mean 4..7.
+ */
 static inline s32 extend(u32 v, u32 n)
 {
     return (n != 0U && v < (1U << (n - 1U))) ? (s32)v - (s32)(1U << n) + 1 : (s32)v;
@@ -104,6 +142,7 @@ static inline s32 extend(u32 v, u32 n)
 static s32 huff_decode(const Huff *h)
 {
     bits_fill();
+    /* Fast path: peek 9 bits; a non-zero length means the code fits. */
     const u32 look = bitbuf >> (32U - LOOK_BITS);
     const u32 len  = h->look_len[look];
     if (len != 0U) {
@@ -111,6 +150,8 @@ static s32 huff_decode(const Huff *h)
         bitcnt -= (s32)len;
         return h->look_val[look];
     }
+    /* Slow path: canonical codes of length l are consecutive integers, so the
+     * first length at which the code is <= maxcode[l] is the right one. */
     for (u32 l = LOOK_BITS + 1U; l <= 16U; l++) {
         const s32 code = (s32)(bitbuf >> (32U - l));
         if (code <= h->maxcode[l]) {
@@ -122,6 +163,13 @@ static s32 huff_decode(const Huff *h)
     return -1;
 }
 
+/*
+ * Build the decoding tables from a DHT segment's 16 code-length counts and its
+ * symbol list.  Canonical Huffman: codes are assigned in increasing order,
+ * and moving to the next length shifts the running code left by one.  Every
+ * code of length <= LOOK_BITS fills all 2^(LOOK_BITS - l) lookup entries that
+ * start with it.  Returns false for an over-subscribed (invalid) table.
+ */
 static bool huff_build(Huff *h, const u8 *counts, const u8 *vals, u32 nvals)
 {
     u32 code = 0U, k = 0U;
@@ -143,12 +191,20 @@ static bool huff_build(Huff *h, const u8 *counts, const u8 *vals, u32 nvals)
         }
         code <<= 1;
     }
-    h->maxcode[17] = 0x7FFFFFFF;
+    h->maxcode[17] = 0x7FFFFFFF;            /* sentinel: ends any search */
     h->defined = true;
     return true;
 }
 
 /* ---------------- IDCT (libjpeg jidctint.c, "islow") ---------------- */
+
+/*
+ * The cosine constants are fixed-point with CONST_BITS fraction bits, e.g.
+ * FIX_0_541196100 = round(0.541196100 * 2^13).  The first pass keeps
+ * PASS1_BITS extra bits of precision, which the second pass removes together
+ * with the IDCT's overall factor of 8 (the "+ 3" in the final shift).
+ * DESCALE() is a rounding right shift.
+ */
 
 #define CONST_BITS  13
 #define PASS1_BITS  2
@@ -177,12 +233,16 @@ static void idct8x8(const s32 *in, u8 *out, u32 stride)
     for (u32 c = 0; c < 8U; c++) {
         const s32 *p = &in[c];
         s32 *w = &ws[c];
+        /* Shortcut: a column with only a DC term is constant (very common
+         * after quantisation). */
         if (p[8] == 0 && p[16] == 0 && p[24] == 0 && p[32] == 0 &&
             p[40] == 0 && p[48] == 0 && p[56] == 0) {
             const s32 dc = p[0] * (1 << PASS1_BITS);
             for (u32 r = 0; r < 8U; r++) w[r * 8U] = dc;
             continue;
         }
+        /* Even part: rows 0, 2, 4, 6 (rotation by the 0.541 / 0.765 / 1.848
+         * constants, then butterflies into tmp10..tmp13). */
         s32 z2 = p[16], z3 = p[48];
         s32 z1 = (z2 + z3) * FIX_0_541196100;
         s32 tmp2 = z1 + z3 * (-FIX_1_847759065);
@@ -193,6 +253,7 @@ static void idct8x8(const s32 *in, u8 *out, u32 stride)
         const s32 tmp10 = tmp0 + tmp3, tmp13 = tmp0 - tmp3;
         const s32 tmp11 = tmp1 + tmp2, tmp12 = tmp1 - tmp2;
 
+        /* Odd part: rows 7, 5, 3, 1 (Loeffler-style rotations). */
         tmp0 = p[56]; tmp1 = p[40]; tmp2 = p[24]; tmp3 = p[8];
         z1 = tmp0 + tmp3; z2 = tmp1 + tmp2;
         z3 = tmp0 + tmp2; s32 z4 = tmp1 + tmp3;
@@ -205,6 +266,7 @@ static void idct8x8(const s32 *in, u8 *out, u32 stride)
         tmp0 += z1 + z3; tmp1 += z2 + z4;
         tmp2 += z2 + z3; tmp3 += z1 + z4;
 
+        /* Final butterflies: combine even and odd halves into 8 outputs. */
         w[0]  = DESCALE(tmp10 + tmp3, CONST_BITS - PASS1_BITS);
         w[56] = DESCALE(tmp10 - tmp3, CONST_BITS - PASS1_BITS);
         w[8]  = DESCALE(tmp11 + tmp2, CONST_BITS - PASS1_BITS);
@@ -240,6 +302,8 @@ static void idct8x8(const s32 *in, u8 *out, u32 stride)
         tmp0 += z1 + z3; tmp1 += z2 + z4;
         tmp2 += z2 + z3; tmp3 += z1 + z4;
 
+        /* Undo the fixed-point scaling, add the +128 level shift that JPEG
+         * subtracted before the forward DCT, and saturate to 0..255. */
         const int sh = CONST_BITS + PASS1_BITS + 3;
         o[0] = clamp8(DESCALE(tmp10 + tmp3, sh) + 128);
         o[7] = clamp8(DESCALE(tmp10 - tmp3, sh) + 128);
@@ -256,6 +320,18 @@ static void idct8x8(const s32 *in, u8 *out, u32 stride)
 
 static inline u32 now(void) { return clk ? clk() : 0U; }
 
+/*
+ * Decode one 8x8 block of component c and write its samples to `out`.
+ *   1. DC: Huffman-decode the size s, read s more bits, add to the predictor
+ *      (DC values are coded as differences from the previous block).
+ *   2. AC: each symbol is (run << 4 | size): skip `run` zero coefficients,
+ *      then read a `size`-bit value.  0x00 = end of block, 0xF0 = 16 zeros.
+ *      Coefficients arrive in zigzag order and are stored in natural order,
+ *      already multiplied by the quantisation table.
+ *   3. Inverse DCT into the MCU sample plane.
+ * Returns false on a corrupt stream.  Entropy and IDCT time are accumulated
+ * separately in *t when profiling.
+ */
 static bool decode_block(Comp *c, u8 *out, u32 stride, SwJpegTimes *t)
 {
     s32 coef[64];
@@ -289,6 +365,15 @@ static bool decode_block(Comp *c, u8 *out, u32 stride, SwJpegTimes *t)
 }
 
 /* JFIF YCbCr -> RGB565 for one MCU at sample (x0, y0) */
+/*
+ * Chroma upsampling is nearest-neighbour: each component's sample for output
+ * pixel (px, py) is plane[(py >> sy) * w + (px >> sx)], where sx / sy are 1
+ * for a component subsampled by 2 in that direction and 0 otherwise.  The
+ * colour conversion uses the JFIF equations with 16-bit fixed-point factors:
+ *   R = Y + 1.402 Cr,  G = Y - 0.344 Cb - 0.714 Cr,  B = Y + 1.772 Cb
+ * (91881 = 1.402 * 65536, etc.).  Pixels beyond the image edge are skipped.
+ * The `% ncomp` indexing makes greyscale images (ncomp = 1) safe to handle.
+ */
 static void mcu_color(u16 *out, u32 outw, u32 x0, u32 y0)
 {
     const u32 mw = 8U * hmax, mh = 8U * vmax;
@@ -313,6 +398,7 @@ static void mcu_color(u16 *out, u32 outw, u32 x0, u32 y0)
                 g = y - ((22554 * cb + 46802 * cr + 32768) >> 16);
                 b = y + ((116130 * cb + 32768) >> 16);
             }
+            /* Pack to RGB565: RRRRRGGG GGGBBBBB (the LCD's pixel format). */
             const u32 R = clamp8(r), G = clamp8(g), B = clamp8(b);
             o[px] = (u16)(((R & 0xF8U) << 8) | ((G & 0xFCU) << 3) | (B >> 3));
         }
@@ -320,6 +406,12 @@ static void mcu_color(u16 *out, u32 outw, u32 x0, u32 y0)
 }
 
 /* the entropy-coded scan after an SOS segment */
+/*
+ * The image is a grid of MCUs (minimum coded units).  With 4:2:0 sampling an
+ * MCU is 16x16 pixels: four Y blocks, one Cb and one Cr block.  For every MCU,
+ * each component's h x v blocks are decoded into plane[], then the MCU is
+ * colour-converted into the output frame.
+ */
 static int decode_scan(u16 *out, u32 outw, SwJpegTimes *t)
 {
     const u32 mcux = (width + 8U * hmax - 1U) / (8U * hmax);
@@ -361,23 +453,34 @@ static int decode_scan(u16 *out, u32 outw, SwJpegTimes *t)
 
 /* ---------------- markers ---------------- */
 
+/* Big-endian 16-bit read (all JPEG header fields are big-endian). */
 static inline u32 rd16(const u8 *p) { return ((u32)p[0] << 8) | p[1]; }
 
+/*
+ * Public entry point (see sw_jpeg.h).  Walks the marker segments in order:
+ * SOF (frame size / components), DHT (Huffman tables), DQT (quantisation
+ * tables) and DRI (restart interval) are parsed into the statics above; at the
+ * SOS marker the scan is decoded straight into Out and the function returns.
+ * The image must be exactly OutW x OutH (320x320 in the application).
+ */
 int sw_jpeg_decode(const u8 *Data, u32 Len, u16 *Out, u32 OutW, u32 OutH,
                    u32 (*Clock)(void), SwJpegTimes *Times)
 {
     const u8 *p = Data, *const end = Data + Len;
     bool have_frame = false;
 
+    /* Forget all tables from a previous image. */
     clk = Clock;
     if (Times) memset(Times, 0, sizeof *Times);
     memset(qt_defined, 0, sizeof qt_defined);
     for (u32 i = 0; i < 4U; i++) { hdc[i].defined = false; hac[i].defined = false; }
     restart_interval = 0U;
 
+    /* Every JPEG starts with the SOI marker FF D8. */
     if (Len < 4U || p[0] != 0xFFU || p[1] != 0xD8U) return SWJPEG_ERR_FORMAT;
     p += 2;
 
+    /* Marker loop: find FF xx, then handle the segment that follows. */
     for (;;) {
         while (p < end && *p != 0xFFU) p++;             /* to the next marker */
         while (p < end && *p == 0xFFU) p++;             /* fill bytes */
@@ -385,6 +488,7 @@ int sw_jpeg_decode(const u8 *Data, u32 Len, u16 *Out, u32 OutW, u32 OutH,
         const u32 m = *p++;
         if (m == 0xD8U || (m >= 0xD0U && m <= 0xD7U) || m == 0x01U) continue;  /* no length */
         if (m == 0xD9U) return SWJPEG_ERR_FORMAT;       /* EOI before the scan */
+        /* All other markers carry a 2-byte length that includes itself. */
         if (p + 2 > end) return SWJPEG_ERR_FORMAT;
         const u32 seglen = rd16(p);
         const u8 *seg = p + 2, *const segend = p + seglen;
@@ -392,6 +496,8 @@ int sw_jpeg_decode(const u8 *Data, u32 Len, u16 *Out, u32 OutW, u32 OutH,
 
         switch (m) {
         case 0xC0U: case 0xC1U: {                       /* baseline / extended Huffman */
+            /* SOF layout: precision(1) height(2) width(2) ncomp(1), then
+             * per component: id(1) HV sampling(1) quant table(1). */
             if (seglen < 8U || seg[0] != 8U) return SWJPEG_ERR_UNSUPPORTED;
             height = rd16(seg + 1);
             width  = rd16(seg + 3);
@@ -414,6 +520,8 @@ int sw_jpeg_decode(const u8 *Data, u32 Len, u16 *Out, u32 OutW, u32 OutH,
             break;
         }
         case 0xC4U: {                                   /* DHT */
+            /* One DHT segment may hold several tables, each:
+             * class/id(1) counts[16] symbols[n]. */
             const u8 *q = seg;
             while (q < segend) {
                 if (q + 17 > segend) return SWJPEG_ERR_FORMAT;
@@ -427,6 +535,8 @@ int sw_jpeg_decode(const u8 *Data, u32 Len, u16 *Out, u32 OutW, u32 OutH,
             break;
         }
         case 0xDBU: {                                   /* DQT */
+            /* Each table: precision/id(1) then 64 entries in zigzag order,
+             * 8-bit (pq = 0) or 16-bit (pq = 1).  Stored in natural order. */
             const u8 *q = seg;
             while (q < segend) {
                 const u32 pq = q[0] >> 4, tq = q[0] & 15U;
@@ -444,6 +554,8 @@ int sw_jpeg_decode(const u8 *Data, u32 Len, u16 *Out, u32 OutW, u32 OutH,
             break;
         case 0xDAU: {                                   /* SOS: decode and finish */
             if (!have_frame) return SWJPEG_ERR_FORMAT;
+            /* Bind each component to its DC / AC Huffman tables and check
+             * that every table it needs has been defined. */
             if (seg[0] != ncomp) return SWJPEG_ERR_UNSUPPORTED;     /* one interleaved scan */
             for (u32 i = 0; i < ncomp; i++) {
                 const u32 id = seg[1 + 2 * i], tables = seg[2 + 2 * i];
@@ -454,6 +566,7 @@ int sw_jpeg_decode(const u8 *Data, u32 Len, u16 *Out, u32 OutW, u32 OutH,
                     !hac[comp[i].ta].defined || !qt_defined[comp[i].tq])
                     return SWJPEG_ERR_FORMAT;
             }
+            /* Entropy-coded data starts right after the SOS header. */
             bp = segend;
             bend = end;
             return decode_scan(Out, OutW, Times);
@@ -468,6 +581,7 @@ int sw_jpeg_decode(const u8 *Data, u32 Len, u16 *Out, u32 OutW, u32 OutH,
     }
 }
 
+/* Human-readable text for an SWJPEG_* return code (for the console / LCD). */
 const char *sw_jpeg_error(int Code)
 {
     switch (Code) {
