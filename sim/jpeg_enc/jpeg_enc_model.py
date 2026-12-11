@@ -236,7 +236,7 @@ def encode_scan(pixels, q_luma, q_chroma):
 
 
 def jpeg_header(q_luma, q_chroma, w=W, h=H):
-    """SOI .. SOS for the hardware's scan (what final_application.c writes)."""
+    """SOI .. SOS for the hardware's scan (what MBWB_CAM_jpegSetup() writes)."""
     out = bytearray(b'\xFF\xD8')
     for tid, t in ((0, q_luma), (1, q_chroma)):
         out += bytes([0xFF, 0xDB, 0x00, 0x43, tid]) + bytes(t[ZIGZAG[k]] for k in range(64))

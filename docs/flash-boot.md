@@ -26,7 +26,7 @@ There are two programs, each built on its own Vitis domain:
 
 | | Bootloader `flash_boot` | Application `final_application` |
 |---|---|---|
-| Source | `sw/apps/flash_bootloader.c` | `sw/apps/final_application.c`, the demo (or any DDR2 FreeRTOS app) |
+| Source | `sw/apps/flash_bootloader.c` | `sw/apps/final_app/`, the demo (or any DDR2 FreeRTOS app) |
 | Vitis domain | **standalone** | **FreeRTOS** |
 | Runs from | 32 KB local BRAM, merged into the bitstream | DDR2 (`0x8800_0000`) |
 | Stored in flash | inside the bitstream, at `0x0` | app image, at `0x0080_0000` |

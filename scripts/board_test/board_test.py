@@ -1,6 +1,6 @@
 """Board test of final_application: every feature, with nobody at the board.
 
-The app takes test commands on its console UART (sw/apps/final_application.c,
+The app takes test commands on its console UART (sw/apps/final_app/console_task.c,
 test_command()): "@sw XXXX" sets the switches it reads, "@btn C" presses a
 button, "@state" reports the mode, fps, CNN, stream and viewer state.  This
 script drives those, sends photos and browser video through the cloud relay
