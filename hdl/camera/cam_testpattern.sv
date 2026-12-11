@@ -57,15 +57,15 @@ module cam_testpattern (
         return bars[xs[7:5]];
     endfunction
 
-    logic [7:0]  div_cnt;
+    logic [7:0]  div_cnt;	// i_clk cycles into the current PCLK half period
     logic [11:0] bcnt;		// PCLK cycle within the line (0 .. 2*w + hblank - 1)
     logic [11:0] line;		// line within the frame (0 .. vblank + h - 1)
-    logic [7:0]  frame;
-    logic [15:0] pix;
+    logic [7:0]  frame;		// frame counter (moves the bars)
+    logic [15:0] pix;		// pixel being sent (its low byte goes out second)
     logic [11:0] px;		// pixel index of the next data byte pair
-    logic [11:0] line_len;
-    logic [11:0] act_line;
-    logic        data_line;
+    logic [11:0] line_len;	// PCLK cycles per line
+    logic [11:0] act_line;	// image line number (line minus the blank lines)
+    logic        data_line;	// this line carries image data
 
     logic [15:0] next_pix;
     assign next_pix  = pattern_pixel(px, act_line, i_h, frame);
@@ -86,6 +86,7 @@ module cam_testpattern (
             px      <= '0;
             pix     <= '0;
         end
+        // Toggle PCLK every i_div+1 clocks; all outputs change on its falling edge.
         else if (div_cnt == i_div) begin
             div_cnt <= '0;
             o_pclk  <= !o_pclk;
@@ -108,6 +109,7 @@ module cam_testpattern (
                     o_d    <= '0;
                 end
 
+                // Advance the byte / line / frame counters.
                 if (bcnt + 12'd1 >= line_len) begin
                     bcnt <= '0;
                     px   <= '0;

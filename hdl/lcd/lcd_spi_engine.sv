@@ -115,7 +115,7 @@ module lcd_spi_engine (
     // Shifter
     //--------------------------------------------------------------------------
     logic [8:0]  half;			// H = clocks per SCLK half-period
-    logic [9:0]  pc;			// position in the bit period
+    logic [9:0]  pc;			// position in the bit period (0 .. 2H-1; SCLK high for pc >= H)
     logic [8:0]  cnt;			// DCGAP / TAIL / GAP timer
 
     logic [15:0] shreg;
@@ -183,6 +183,8 @@ module lcd_spi_engine (
             end
 
             // ---- load the next entry ----
+            // MOSI is always shreg[15], so an 8-bit CMD/DATA8 byte is loaded
+            // into the top half and only 8 bits are shifted.
             if (take) begin
                 shreg     <= n_pix ? n_data : {n_data[7:0], 8'h00};
                 bits_left <= n_pix ? 4'd15 : 4'd7;

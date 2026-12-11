@@ -75,6 +75,7 @@ module jpeg_enc
     output logic      [23:0] o_len			// with o_done: bytes of that frame
 );
 
+    // A strip is 8 pixel rows = one row of MCUs (16 x 8 pixels each).
     localparam int STRIPS = H / 8;
     localparam int MCUS   = W / 16;
     localparam int SWORDS = (W / 2) * 8;	// words per strip (1280)
@@ -87,9 +88,10 @@ module jpeg_enc
     logic        wr_on;			// this frame is being encoded
     logic [15:0] p0;			// first pixel of a pair
     logic        pv_d;			// pair complete (stage 0)
-    logic [15:0] pa, pb;
-    logic [11:0] px_d, py_d;
+    logic [15:0] pa, pb;		// the pair: left (even x) and right (odd x) pixel
+    logic [11:0] px_d, py_d;	// position of the right pixel
 
+    // Stage 0: collect horizontal pixel pairs (4:2:2 shares one Cb/Cr per pair).
     always_ff @(posedge i_clk) begin
         pv_d <= 1'b0;
         if (i_rst) begin
@@ -109,6 +111,8 @@ module jpeg_enc
     end
 
     // stage 1: RGB565 -> RGB888 and the chroma sums
+    // x5/x6 widen 5/6-bit channels by repeating their top bits.  rs/gs/bs are
+    // R+G+B of the two pixels; the pair's chroma is computed from these sums.
     function automatic logic [7:0] x5(input logic [4:0] v); return {v, v[4:2]}; endfunction
     function automatic logic [7:0] x6(input logic [5:0] v); return {v, v[5:4]}; endfunction
 
@@ -127,6 +131,11 @@ module jpeg_enc
     end
 
     // stage 2: products (constants: shift-add in LUTs, no DSPs)
+    // JFIF colour conversion with coefficients scaled by 256:
+    //   Y  = ( 77 R + 150 G +  29 B) / 256
+    //   Cb = (-43 R -  85 G + 128 B) / 256 + 128
+    //   Cr = (128 R - 107 G -  21 B) / 256 + 128
+    // Chroma uses the pair sums, so its divisor becomes 512 (average of two).
     (* use_dsp = "no" *) logic [16:0] ya_r, ya_g, ya_b, yb_r, yb_g, yb_b;
     (* use_dsp = "no" *) logic signed [17:0] cb_r, cb_g, cb_b, cr_r, cr_g, cr_b;
     logic        pv2;
@@ -145,6 +154,8 @@ module jpeg_enc
     end
 
     // stage 3: sums, shifts, clamp -> word
+    // +128 / +256 are the rounding halves of the /256 and /512 shifts.
+    // Y cannot leave 0..255, so only Cb/Cr need clamping.
     function automatic logic [7:0] clamp8(input logic signed [11:0] v);
         return (v < 0) ? 8'd0 : (v > 255) ? 8'd255 : v[7:0];
     endfunction
@@ -164,6 +175,8 @@ module jpeg_enc
         sw_we        <= pv2 && !abort;
         sw_data      <= {clamp8(12'(cr_s >>> 9) + 12'sd128), clamp8(12'(cb_s >>> 9) + 12'sd128),
                          y1_s[15:8], y0_s[15:8]};
+        // Address: strip parity (y bit 3) picks the half of the buffer, then
+        // row-in-strip * (W/2) + pair index x/2.
         sw_addr      <= 12'(py2[3] ? SWORDS : 0) + 12'(py2[2:0]) * 12'(W / 2) + 12'(px2[11:1]);
         sw_strip     <= py2 >> 3;
         sw_strip_end <= (px2 == 12'(W - 1)) && (py2[2:0] == 3'd7);
@@ -185,6 +198,7 @@ module jpeg_enc
         sr2 <= sb2[sr_addr[9:0]];
         sr_bank <= sr_addr[11:10];
     end
+    // Read data, selecting the bank the address chose one clock earlier.
     logic [31:0] sr_word;
     assign sr_word = (sr_bank == 2'd0) ? sr0 : (sr_bank == 2'd1) ? sr1 : sr2;
 
@@ -193,6 +207,9 @@ module jpeg_enc
     // clears it when it is done with the strip.  A buffer may be refilled only
     // when it is neither ready nor being encoded.
     //--------------------------------------------------------------------------
+    // Per buffer b: s_first/s_last mark the frame's first/last strip (the
+    // coder resets DC prediction / flushes the bit packer there); s_bad marks
+    // a strip from a frame already known to be bad.
     logic [1:0]  s_ready, s_first, s_last, s_bad;
     logic        enc_on;			// encoder working on a strip
     logic        enc_buf;			// ... in this buffer
@@ -224,6 +241,7 @@ module jpeg_enc
             if (pv2 && px2 == 12'd1 && py2[2:0] == 3'd0 && !abort &&
                 (s_ready[py2[3]] || (enc_on && enc_buf == py2[3])))
                 frame_bad <= 1'b1;
+            // The strip's last word is written: hand the buffer to the encoder.
             if (sw_we && sw_strip_end) begin
                 s_ready[sw_addr >= 12'(SWORDS)] <= 1'b1;
                 s_first[sw_addr >= 12'(SWORDS)] <= (sw_strip == 12'd0);
@@ -248,17 +266,22 @@ module jpeg_enc
     typedef enum logic [2:0] {D_IDLE, D_P1, D_W1, D_P2, D_W2, D_HAND} dstate_t;
     dstate_t     dst;
     logic [7:0]  cnt;			// {i, j, k}
-    logic [3:0]  dwait;
-    logic [4:0]  mcu;
-    logic [1:0]  blk;
+    logic [3:0]  dwait;			// clocks waited for the MAC pipeline to drain
+    logic [4:0]  mcu;			// MCU within the strip (0 .. MCUS-1)
+    logic [1:0]  blk;			// block within the MCU: 0 Y0, 1 Y1, 2 Cb, 3 Cr
     logic        cbw;			// coefficient buffer DCT writes
     logic [1:0]  cb_full;		// coefficient buffer holds a block for the coder
     logic        cb_release;	// coder: done with buffer cbr
     logic        cbr;
+    // Per coefficient buffer: component (0 Y, 1 Cb, 2 Cr) and the block's
+    // frame-first / frame-last / bad tags.
     logic [1:0]  cb_comp0, cb_comp1;
     logic [1:0]  cb_firstf, cb_lastf, cb_badf;
 
-    // pass-1 sample address
+    // pass-1 sample address: row y = cnt[7:5] of the strip, the MCU's 8 words
+    // (16 pixels), then the word holding sample x = cnt[2:0].  Each word has
+    // two Y samples but one Cb and one Cr, so Cb/Cr blocks read 8 words and
+    // the Y blocks read 4 words each, two samples per word.
     always_comb begin
         sr_addr = 12'(enc_buf ? SWORDS : 0) + 12'(cnt[7:5]) * 12'(W / 2) + 12'(mcu) * 12'd8;
         if (blk[1]) sr_addr = sr_addr + 12'(cnt[2:0]);					// Cb / Cr: word x
@@ -282,12 +305,15 @@ module jpeg_enc
     logic [2:0] k1;					// pass 1: x (byte select)
     logic [1:0] blk1;				// pass 1: block (byte select)
 
+    // Pass 2 reads the transpose buffer column-wise: R(y = k, u = i).
     logic signed [15:0] t_rd;		// pass 2 sample (transpose buffer, read at s0)
     assign t_rd = cnt[7] ? tb_hi[{cnt[2:0], cnt[6:5]}] : tb_lo[{cnt[2:0], cnt[6:5]}];
 
     logic signed [15:0] samp2_1;	// pass 2 sample at s1
     logic signed [13:0] c0_1, c1_1;	// coefficients at s1
 
+    // DSP operands: a_r = sample (shared), b0_r/b1_r = cosine coefficients for
+    // u (or v) = j and j+4; two products per clock into acc0 / acc1.
     logic signed [24:0] a_r;
     logic signed [17:0] b0_r, b1_r;
     (* use_dsp = "yes" *) logic signed [42:0] m0, m1;
@@ -330,13 +356,15 @@ module jpeg_enc
 
         // s3 -> s4
         v4 <= v3; f4 <= f3; l4 <= l3; ps4 <= ps3; dst4 <= dst3;
+        // f3 restarts the sum with the first of 8 products.
         if (v3) begin
             acc0 <= f3 ? 48'(m0) : acc0 + 48'(m0);
             acc1 <= f3 ? 48'(m1) : acc1 + 48'(m1);
         end
     end
 
-    // s4 -> s5: results
+    // s4 -> s5: results, rounded and scaled as in the header's fixed-point
+    // notes (pass 1 keeps 2 fraction bits, pass 2 none).
     always_ff @(posedge i_clk) begin
         if (v4 && l4) begin
             if (!ps4) begin
@@ -352,7 +380,9 @@ module jpeg_enc
         end
     end
 
-    // DCT sequencer
+    // DCT sequencer: for each block of each MCU of the strip,
+    //   D_P1 (256 issues) -> D_W1 (drain, wait for a free coefficient buffer)
+    //   -> D_P2 (256 issues) -> D_W2 (drain) -> D_HAND (hand block to coder).
     assign enc_strip_done = (dst == D_HAND) && (blk == 2'd3) && (mcu == 5'(MCUS - 1));
 
     always_ff @(posedge i_clk) begin
@@ -457,20 +487,28 @@ module jpeg_enc
     //==========================================================================
     // 3. Quantiser (zigzag order) -> qbuf, then the run-length / Huffman coder
     //==========================================================================
+    // Reciprocal table written by software: [6] = chroma, [5:0] = zigzag
+    // index (matching the order the coder reads the coefficients in).
     logic [15:0] qtab [0:127];
     always_ff @(posedge i_clk) if (i_q_we) qtab[i_q_addr] <= i_q_data;
 
+    // E_IDLE  wait for a coefficient buffer;  E_Q  issue 64 quantiser reads;
+    // E_QW    wait for them to land in qbuf, release the coefficient buffer;
+    // E_ENC   walk qbuf emitting DC, AC (run/size), ZRL and EOB items;
+    // E_FLUSH wait for the last item; flush the packer after the frame's
+    //         last block (E_DONE waits for that flush).
     typedef enum logic [2:0] {E_IDLE, E_Q, E_QW, E_ENC, E_FLUSH, E_DONE} estate_t;
     estate_t     est;
     logic [6:0]  qk;			// quantiser index (issue)
     logic [5:0]  ek;			// coder index
     logic [1:0]  e_comp;
     logic        e_first, e_last, e_bad;
-    logic signed [11:0] qbuf [0:63];
-    logic signed [11:0] pred [0:2];
+    logic signed [11:0] qbuf [0:63];	// quantised block, zigzag order
+    logic signed [11:0] pred [0:2];	// previous DC per component (DC is coded as a difference)
     logic [5:0]  run;			// zeros since the last coefficient (up to 62)
 
     // quantiser pipeline: q0 issue (zigzag + buffer read), q1 regs, q2 DSP, q3 result
+    // zz = natural-order position of zigzag index qk; [5:3] = row v, [2:0] = column u.
     logic [5:0]  zz;
     assign zz = zigzag(qk[5:0]);
     logic signed [11:0] f_rd;
@@ -495,6 +533,8 @@ module jpeg_enc
         qp2 <= 27'(qa1) * 27'(qr1);
 
         qv3 <= qv2; qi3 <= qi2; qn3 <= qn2;
+        // q3: |F| * rcp / 65536, rounded; AC values are clamped to the
+        // largest magnitude the Annex K tables can code (10 bits).
         begin
             logic [10:0] m;
             m = 11'((qp2 + 27'd32768) >> 16);
@@ -514,6 +554,8 @@ module jpeg_enc
         return 4'd0;
     endfunction
 
+    // JPEG value coding: "size" s = number of bits in |v|; the s value bits
+    // are v itself if positive, else v - 1 (one's complement form).
     logic signed [12:0] dc_diff;
     logic [11:0] dc_abs, ac_abs;
     logic [3:0]  dc_s, ac_s;
@@ -543,6 +585,7 @@ module jpeg_enc
     );
 
     // item into the packer: {code, value bits}, length
+    // (the Huffman code comes first, MSB-first, followed by the value bits)
     logic [26:0] it_bits;
     logic [4:0]  it_len;
     always_comb begin
@@ -555,6 +598,10 @@ module jpeg_enc
     end
 
     // e0: decide the next item
+    //   ek = 0:            DC difference
+    //   non-zero AC:       {run, size} symbol, preceded by one ZRL (F0 = 16
+    //                      zeros) per 16 zeros of run
+    //   ek = 63 and zero:  EOB (00); trailing zeros are not coded
     logic        e0_item;		// there is an item to emit at ek this clock
     logic        e0_dc;
     logic [7:0]  e0_sym;
@@ -612,6 +659,7 @@ module jpeg_enc
         end
         else begin
             if (pk_ready) e1_v <= 1'b0;
+            // e1: hold the item while the AC ROM read completes.
             if (e0_go) begin
                 e1_v      <= 1'b1;
                 e1_dc     <= e0_dc;
@@ -686,6 +734,8 @@ module jpeg_enc
     //==========================================================================
     // 4. Bit packer, byte stuffing, word assembly, output FIFO
     //==========================================================================
+    // pk_acc holds pending bits, newest at the bottom; bytes leave from the
+    // top (bits [pk_n-1 : pk_n-8]).
     logic [34:0] pk_acc;
     logic [5:0]  pk_n;			// bits in pk_acc
     logic        pk_stuff;		// a 00 must follow the FF just sent
@@ -704,6 +754,8 @@ module jpeg_enc
     logic [1:0]  fin;			// frame end: reported 2 clocks later, once its last writes are in
     logic        fin_bad;		// ... and it was cut short
 
+    // Accept a new item only when fewer than 8 bits wait and no stuffing
+    // byte is pending (an item is at most 27 bits, so 35 bits always fit).
     assign pk_ready = e1_v && (pk_n < 6'd8) && !pk_stuff && !pk_flushing;
 
     always_ff @(posedge i_clk) begin
@@ -817,6 +869,7 @@ module jpeg_enc
         .o_level (f_level)
     );
 
+    // Words of the current frame actually written (for a bad frame's o_len).
     always_ff @(posedge i_clk) begin
         if (i_rst || (fin == 2'd1 && !abort)) fr_words <= '0;
         else if (f_wr && !f_full)            fr_words <= fr_words + 22'd1;
@@ -842,6 +895,7 @@ module jpeg_enc
     end
     assign o_level = (OUT_LG+2)'(f_level) + (OUT_LG+2)'(o_rd_valid) + (OUT_LG+2)'(f_fetch);
 
+    // Busy while any stage still holds part of a frame.
     assign o_busy = wr_on || enc_on || (dst != D_IDLE) || (est != E_IDLE) || pk_flushing;
 
 endmodule: jpeg_enc

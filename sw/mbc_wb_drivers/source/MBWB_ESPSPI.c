@@ -28,6 +28,12 @@
  *   - Transmit checks TX FIFO space before every write. The hardware would
  *     otherwise hold the bus ACK until space frees up, which could stall the
  *     CPU (and every interrupt) for as long as the ESP32 does not read.
+ *
+ * How the final application uses it: image and video uploads are bulk
+ * transfers, read in polled mode with the 32-bit word / pixel-pair registers
+ * (readWords, readPixels, readPixels888) or consumed directly by the hardware
+ * JPEG decoder and downscaler.  The byte-stream functions (read, write,
+ * readExact) and the mailbox carry the small text commands and replies.
  */
 /* SPDX-License-Identifier: MIT */
 
@@ -43,8 +49,8 @@
 /* -------------------------------------------------------------------------- */
 
 #define ESPSPI_MSR_IE           0x00000002U     /* MicroBlaze MSR interrupt enable */
-#define ESPSPI_RING_MASK        (MBWB_ESPSPI_RX_RING_SIZE - 1U)
-#define ESPSPI_POLL_STEP_US     10U
+#define ESPSPI_RING_MASK        (MBWB_ESPSPI_RX_RING_SIZE - 1U)  /* ring size is a power of 2 */
+#define ESPSPI_POLL_STEP_US     10U             /* sleep between polls in the wait loops */
 
 /* CTRL bits that the RX-interrupt mode owns. */
 #define ESPSPI_RX_INTR_BITS     (MBWB_ESPSPI_CTRL_RX_IRQ_EN_MASK   | \
@@ -55,21 +61,24 @@
 /*  Private state                                                             */
 /* -------------------------------------------------------------------------- */
 
-static UINTPTR EspBase;
+static UINTPTR EspBase;             /* peripheral base address */
 static u32     CtrlShadow;          /* persistent CTRL bits (never the flush bits) */
-static u32     RxFifoSize;
+static u32     RxFifoSize;          /* hardware FIFO depths in bytes, read from FIFOSZ */
 static u32     TxFifoSize;
 
-static volatile bool RxIntrMode;
-static volatile bool RxIrqPaused;
+/* Interrupt-mode receive state (volatile: shared with the handler). */
+static volatile bool RxIntrMode;    /* true: the handler moves RX bytes into RxRing */
+static volatile bool RxIrqPaused;   /* RX interrupt switched off because RxRing filled */
 static volatile u32  RxHead;        /* written only by the interrupt handler */
 static volatile u32  RxTail;        /* written only by the read functions    */
-static volatile u32  IntrCount;
+static volatile u32  IntrCount;     /* handler invocations (diagnostics) */
 static u8            RxRing[MBWB_ESPSPI_RX_RING_SIZE];
 
+/* Last 32-bit mailbox word written by the ESP32, and whether it is unread. */
 static volatile bool MailboxNew;
 static volatile u32  MailboxValue;
 
+/* Optional application callback, run at the end of the interrupt handler. */
 static MBWB_ESPSPI_Callback EventCallback;
 static void                *EventCallbackRef;
 
@@ -77,6 +86,7 @@ static void                *EventCallbackRef;
 /*  Private helpers                                                           */
 /* -------------------------------------------------------------------------- */
 
+/* Register accessors (RegIndex is a word index, MBWB_ESPSPI_*_REG). */
 static inline u32 ESPSPI_readReg(u32 RegIndex)
 {
     return MBWB_L_readReg(EspBase, RegIndex);
@@ -87,6 +97,7 @@ static inline void ESPSPI_writeReg(u32 RegIndex, u32 Data)
     MBWB_L_writeReg(EspBase, RegIndex, Data);
 }
 
+/* Bytes waiting in the hardware RX FIFO (low half of LEVEL). */
 static inline u32 ESPSPI_rxLevel(void)
 {
     return ESPSPI_readReg(MBWB_ESPSPI_LEVEL_REG) & MBWB_ESPSPI_RX_FIELD_MASK;
@@ -126,6 +137,8 @@ static void ESPSPI_updateCtrl(u32 SetMask, u32 ClearMask, u32 PulseMask)
 }
 
 /* Number of bytes in the software ring. */
+/* (Unsigned subtraction of the free-running counters is correct across
+ * 32-bit wrap-around.) */
 static inline u32 ESPSPI_ringCount(void)
 {
     return RxHead - RxTail;
@@ -134,11 +147,14 @@ static inline u32 ESPSPI_ringCount(void)
 /* Resume a paused RX interrupt once the application has drained half the ring. */
 static void ESPSPI_maybeResumeRxIrq(void)
 {
+    /* Resuming only at half-empty (hysteresis) avoids an interrupt per byte
+     * when the ring is nearly full. */
     if (RxIrqPaused &&
         ((MBWB_ESPSPI_RX_RING_SIZE - ESPSPI_ringCount()) >= (MBWB_ESPSPI_RX_RING_SIZE / 2U)))
     {
         u32 Msr = ESPSPI_enterCritical();
 
+        /* Re-check inside the critical section: the flags may have changed. */
         if (RxIrqPaused && RxIntrMode)
         {
             RxIrqPaused = false;
@@ -151,6 +167,8 @@ static void ESPSPI_maybeResumeRxIrq(void)
 }
 
 /* Copy bytes out of the software ring. */
+/* Consumer side of the single-producer / single-consumer ring: snapshot the
+ * head once, copy, then publish the new tail with a single store. */
 static u32 ESPSPI_ringRead(u8 *Buffer, u32 MaxLength)
 {
     u32 Head = RxHead;
@@ -188,6 +206,7 @@ static u32 ESPSPI_hwRead(u8 *Buffer, u32 MaxLength)
             break;
         }
 
+        /* Bulk: one bus read pops 4 bytes, first byte in bits [7:0]. */
         while ((Level >= 4U) && ((MaxLength - Count) >= 4U))
         {
             u32 Word = ESPSPI_readReg(MBWB_ESPSPI_RXDATA32_REG);
@@ -200,6 +219,7 @@ static u32 ESPSPI_hwRead(u8 *Buffer, u32 MaxLength)
             Level -= 4U;
         }
 
+        /* Tail: the remaining 1-3 bytes one at a time. */
         while ((Level > 0U) && (Count < MaxLength))
         {
             Buffer[Count] = (u8)ESPSPI_readReg(MBWB_ESPSPI_RXDATA_REG);
@@ -253,6 +273,7 @@ int MBWB_ESPSPI_initialize(UINTPTR BaseAddress)
     ESPSPI_writeReg(MBWB_ESPSPI_USER_REG, 0U);
     ESPSPI_writeReg(MBWB_ESPSPI_TXTHRESH_REG, 0U);
 
+    /* FIFO depths are hardware parameters; read them rather than assume. */
     FifoSizes  = ESPSPI_readReg(MBWB_ESPSPI_FIFOSZ_REG);
     RxFifoSize = FifoSizes & MBWB_ESPSPI_RX_FIELD_MASK;
     TxFifoSize = FifoSizes >> MBWB_ESPSPI_TX_FIELD_SHIFT;
@@ -312,6 +333,14 @@ u32 MBWB_ESPSPI_getLastWriteLength(void)
 /*  Signalling the ESP32                                                      */
 /* -------------------------------------------------------------------------- */
 
+/*
+ * Three ways for the FPGA to signal the ESP32 (which is the SPI master and so
+ * starts every transfer):
+ *   - USER status: a 16-bit value returned in the 8-byte header at the start
+ *     of every SPI transaction (the application uses it to report its state);
+ *   - ESP_ATTN: a dedicated output pin the ESP32 watches, driven by software
+ *     (setAttention) OR-ed with "TX data is waiting" when ATTN_AUTO is on.
+ */
 /***** MBWB_ESPSPI_setUserStatus() *****/
 void MBWB_ESPSPI_setUserStatus(u16 Status)
 {
@@ -355,6 +384,9 @@ void MBWB_ESPSPI_setAttentionAuto(bool Enable)
 /* -------------------------------------------------------------------------- */
 
 /***** MBWB_ESPSPI_getMailbox() *****/
+/* Returns true (and the word) once per new mailbox write from the ESP32.  In
+ * interrupt mode the handler has already latched it; in polled mode it is
+ * latched here.  Runs with interrupts off so the flag and value stay paired. */
 bool MBWB_ESPSPI_getMailbox(u32 *Value)
 {
     bool Got = false;
@@ -432,6 +464,8 @@ u32 MBWB_ESPSPI_tryWrite(const u8 *Data, u32 Length)
 
     while ((Count < Length) && (Free > 0U))
     {
+        /* Pack 4 bytes per TXDATA32 write (first byte in [7:0]) while both
+         * data and space allow; otherwise fall back to single bytes. */
         if (((Length - Count) >= 4U) && (Free >= 4U))
         {
             u32 Word = (u32)Data[Count]
@@ -455,6 +489,8 @@ u32 MBWB_ESPSPI_tryWrite(const u8 *Data, u32 Length)
 }
 
 /***** MBWB_ESPSPI_write() - Queue everything, waiting for space as needed. *****/
+/* Busy-waits until the ESP32 has read enough to make room; there is no
+ * timeout, so only use it when the ESP32 is known to be reading. */
 void MBWB_ESPSPI_write(const u8 *Data, u32 Length)
 {
     while (Length > 0U)
@@ -496,6 +532,8 @@ void MBWB_ESPSPI_flushTx(void)
 /* -------------------------------------------------------------------------- */
 
 /***** MBWB_ESPSPI_rxAvailable() *****/
+/* In interrupt mode all received bytes are (or will be) in the ring; in
+ * polled mode the hardware FIFO counts too. */
 u32 MBWB_ESPSPI_rxAvailable(void)
 {
     u32 Count = ESPSPI_ringCount();
@@ -522,6 +560,17 @@ u32 MBWB_ESPSPI_read(u8 *Buffer, u32 MaxLength)
 }
 
 /***** MBWB_ESPSPI_readWords() - Whole 32-bit words straight from the FIFO. *****/
+/*
+ * The three bulk readers below share one shape: polled mode only (in
+ * interrupt mode the handler owns the FIFO), read as many whole units as are
+ * waiting, and return without blocking when the FIFO runs dry.  They differ
+ * in the data register they pop and therefore in the unit size:
+ *   readWords      RXDATA32   4 raw bytes per word
+ *   readPixels     RXPIX32    4 bytes = two RGB565 pixels, byte-swapped by
+ *                             the hardware into the CPU's order
+ *   readPixels888  RXPIX888   6 bytes = two RGB888 pixels, converted to two
+ *                             RGB565 pixels in one word by the hardware
+ */
 u32 MBWB_ESPSPI_readWords(u32 *Words, u32 MaxWords)
 {
     u32 Count = 0U;
@@ -595,7 +644,7 @@ u32 MBWB_ESPSPI_readPixels888(u32 *Words, u32 MaxWords)
 
     while (Count < MaxWords)
     {
-        u32 Avail = ESPSPI_rxLevel() / 6U;
+        u32 Avail = ESPSPI_rxLevel() / 6U;      /* 6 bytes per pixel pair */
 
         if (Avail == 0U)
         {
@@ -615,6 +664,11 @@ u32 MBWB_ESPSPI_readPixels888(u32 *Words, u32 MaxWords)
 }
 
 /***** Hardware CRC-32 and downscaler (wb_esp_spi v2.0) *****/
+/*
+ * The peripheral computes a CRC-32 over every byte it receives, so the
+ * application can check an upload against the CRC the ESP32 sends without
+ * touching the data in software.  Writing RXCRC restarts the CRC.
+ */
 void MBWB_ESPSPI_crcRestart(void)
 {
     ESPSPI_writeReg(MBWB_ESPSPI_RXCRC_REG, 0U);
@@ -625,6 +679,9 @@ u32 MBWB_ESPSPI_getCrc(void)
     return ESPSPI_readReg(MBWB_ESPSPI_RXCRC_REG);
 }
 
+/* Route the incoming raw image (RGB565, or RGB888 with Depth24) through the
+ * 320x320 -> 128x128 downscaler into the CNN's input memory as it arrives.
+ * getDownscaleCount() reports progress. */
 void MBWB_ESPSPI_downscaleStart(bool Enable, bool Depth24)
 {
     ESPSPI_writeReg(MBWB_ESPSPI_DSCTRL_REG,
@@ -638,11 +695,20 @@ u32 MBWB_ESPSPI_getDownscaleCount(void)
 }
 
 /***** Hardware JPEG decoder (wb_esp_spi v2.2) *****/
+/* JAVAIL reports whether the bitstream includes the decoder. */
 bool MBWB_ESPSPI_jpegAvailable(void)
 {
     return (ESPSPI_readReg(MBWB_ESPSPI_DSCTRL_REG) & MBWB_ESPSPI_DSCTRL_JAVAIL_MASK) != 0U;
 }
 
+/*
+ * Arm the decoder for a JPEG file of Length bytes arriving over SPI.  The
+ * received bytes go into the decoder instead of the RX FIFO.  Its output can go
+ * to the downscaler / CNN input (Downscale) and/or to a 2 KB pixel FIFO as
+ * RGB565 pixels for the CPU to draw (PixOut).  While JPEG mode is on, the
+ * normal read functions and the RX level read that pixel FIFO, so the raw
+ * RGB565 code path reads decoded pixels unchanged.
+ */
 void MBWB_ESPSPI_jpegStart(u32 Length, bool Downscale, bool PixOut)
 {
     /* Length first: the DSCTRL write starts the decoder. */
@@ -658,6 +724,9 @@ void MBWB_ESPSPI_jpegStop(void)
     ESPSPI_writeReg(MBWB_ESPSPI_DSCTRL_REG, 0U);
 }
 
+/* Status helpers: bytes given to the decoder since jpegStart(), the raw
+ * DSCTRL register (JDONE / JERROR / ...), and the width [15:0] / height
+ * [31:16] from the JPEG's frame header (0 until the header has been read). */
 u32 MBWB_ESPSPI_jpegCount(void)
 {
     return ESPSPI_readReg(MBWB_ESPSPI_JPEGCNT_REG) & MBWB_ESPSPI_JPEGLEN_MASK;
@@ -674,6 +743,9 @@ u32 MBWB_ESPSPI_jpegSize(void)
 }
 
 /***** MBWB_ESPSPI_readExact() - Wait for Length bytes or an idle timeout. *****/
+/* The timeout counts idle time only: it restarts whenever data arrives, so a
+ * long transfer that keeps moving never times out.  TimeoutUs = 0 waits
+ * forever.  Returns the number of bytes actually read. */
 u32 MBWB_ESPSPI_readExact(u8 *Buffer, u32 Length, u32 TimeoutUs)
 {
     u32 Count = 0U;
@@ -716,6 +788,8 @@ int MBWB_ESPSPI_readByte(void)
 }
 
 /***** MBWB_ESPSPI_flushRx() *****/
+/* Discard everything received: pulse the hardware RX flush and empty the
+ * software ring, atomically with respect to the interrupt handler. */
 void MBWB_ESPSPI_flushRx(void)
 {
     u32 Msr = ESPSPI_enterCritical();
@@ -792,6 +866,8 @@ void MBWB_ESPSPI_setCallback(MBWB_ESPSPI_Callback Callback, void *CallbackRef)
 /***** MBWB_ESPSPI_interruptHandler() - Clear every IRQ source, draining RX. *****/
 void MBWB_ESPSPI_interruptHandler(void *CallbackRef)
 {
+    /* Work on local copies of the ring indices; RxHead is published once
+     * the bytes are actually in the ring. */
     u32 Head   = RxHead;
     u32 Tail   = RxTail;
     u32 Events = 0U;
@@ -799,6 +875,11 @@ void MBWB_ESPSPI_interruptHandler(void *CallbackRef)
     (void)CallbackRef;
     IntrCount++;
 
+    /*
+     * Keep servicing until a full pass finds nothing to do.  The INTC input
+     * is edge-triggered, so returning while any source is still active would
+     * lose that interrupt for good.
+     */
     for (;;)
     {
         u32 Status = ESPSPI_readReg(MBWB_ESPSPI_STATUS_REG);
@@ -871,6 +952,7 @@ void MBWB_ESPSPI_interruptHandler(void *CallbackRef)
         }
     }
 
+    /* Tell the application what happened (once, with all events OR-ed). */
     if ((Events != 0U) && (EventCallback != NULL))
     {
         EventCallback(EventCallbackRef, Events);

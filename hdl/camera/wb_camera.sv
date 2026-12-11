@@ -154,6 +154,7 @@ module wb_camera #(
 
     localparam logic [31:0] CAM_ID_VALUE = 32'h4341_4D35;	// "CAM5"
 
+    // Register word indexes (byte offset / 4) for the camera block at 0x00..0x4C
     localparam logic [4:0] R_CTRL     = 5'h00;
     localparam logic [4:0] R_STATUS   = 5'h01;
     localparam logic [4:0] R_CAPTURE  = 5'h02;
@@ -183,6 +184,9 @@ module wb_camera #(
     localparam logic [4:0] J_QTAB     = 5'h05;
     localparam int         JPG_OUT_LG = 10;		// output FIFO 4 KB (one RAMB36)
 
+    // LCD FIFO entry = {type[1:0], repeat count[17:0], data[15:0]} (see wb_lcd):
+    // a command byte, or a pixel sent `count` times.  LCD_RAMWR starts a
+    // frame's pixel stream at the panel window's corner.
     localparam logic [1:0]  T_CMD   = 2'b00;
     localparam logic [1:0]  T_PIXEL = 2'b10;
     localparam logic [35:0] LCD_RAMWR = {T_CMD, 18'd1, 8'h00, 8'h2C};
@@ -190,6 +194,7 @@ module wb_camera #(
     //--------------------------------------------------------------------------
     // Registers
     //--------------------------------------------------------------------------
+    // CAM_CTRL fields and the other RW registers, as in the register map
     logic        xclk_en, pwdn, cam_rst, ds_own;
     logic        vs_pol, hr_pol, pc_pol, swap, test;
     logic [1:0]  dly;
@@ -210,7 +215,7 @@ module wb_camera #(
     logic [4:0]  wa;
     logic        acc, wr, rd;
     logic [4:0]  clr_bits;		// W1C of CAP_DONE, LCD_OVF, FIFO_OVF, SIZE_ERR, FRAME
-    logic        pix_rd_pend;
+    logic        pix_rd_pend;	// CAM_PIXDATA read waiting one clock for the FIFO output
     logic        sccb_start, sccb_read, sccb_busy, sccb_nack;
     logic [15:0] sccb_reg;
     logic [7:0]  sccb_wdata, sccb_rdata;
@@ -282,6 +287,8 @@ module wb_camera #(
     //--------------------------------------------------------------------------
     // Measurements
     //--------------------------------------------------------------------------
+    // Free-running counters, captured at frame / line boundaries; they saturate
+    // instead of wrapping so a stopped camera reads as "very long", not small.
     logic [31:0] ftime_cnt, ftime;
     logic [23:0] ltime_cnt, ltime, htime_cnt, htime;
     logic [16:0] ms_cnt;
@@ -346,9 +353,11 @@ module wb_camera #(
     logic [2:0]  cap_wdata;
     logic        live_write, live_wdata;
 
-    logic        ds_lo_pend;
+    // The downscaler takes bytes: each pixel is sent as its high byte, then
+    // (next clock) its low byte.  The pixel FIFO takes two pixels per word.
+    logic        ds_lo_pend;	// low byte still to send
     logic [7:0]  ds_lo;
-    logic        pair_half;
+    logic        pair_half;		// first pixel of a FIFO pair is in pair_lo
     logic [15:0] pair_lo;
 
     // pixel FIFO
@@ -356,6 +365,8 @@ module wb_camera #(
     logic [31:0] pf_din, pf_dout;
     logic [PIX_LG:0] pf_level;
 
+    // lcd_ready: the LCD FIFO holds at most CAM_LCDTHR entries; in_win: pixel inside CAM_SIZE; frame_end:
+    // line H just finished.
     logic lcd_ready, in_win, frame_end;
     assign lcd_ready = (i_lcd_level <= lcd_thr);
     assign in_win    = (rx_x < img_w) && (rx_y < img_h);
@@ -473,6 +484,9 @@ module wb_camera #(
                 f_fifo    <= 1'b0;
                 f_live    <= 1'b0;
                 pair_half <= 1'b0;
+                // An armed capture starts now unless an LCD capture must wait
+                // for the LCD FIFO; live view continues on frames that are not
+                // captured to the LCD.
                 if (cap_req != 3'd0 && !cap_write && (!cap_req[2] || lcd_ready)) begin
                     cap_busy  <= 1'b1;
                     cap_sinks <= cap_req;
@@ -517,6 +531,8 @@ module wb_camera #(
         end
     end
 
+    // CAM_CTRL.DS_OWN selects the camera (instead of the SPI link) as the
+    // downscaler's byte source inside wb_esp_spi.
     assign o_ds_sel = ds_own;
 
     //--------------------------------------------------------------------------
@@ -587,12 +603,14 @@ module wb_camera #(
     logic        jpg_cont, jpg_one, jpg_rst, jpg_en;
     logic        jst_done, jst_bad, jst_lovf;
     logic [2:0]  lq_n;
-    logic [24:0] lq [0:3];		// {bad, bytes}
+    logic [24:0] lq [0:3];		// {bad, bytes}: lengths of finished frames, oldest in [0]
     logic [31:0] jenc_data;
     logic        jenc_valid, jenc_busy, jenc_done, jenc_bad;
     logic [JPG_OUT_LG+1:0] jenc_level;
     logic [23:0] jenc_len;
 
+    // Decode: bits [15:7] pick the camera block (0) or the JPEG block (1,
+    // i.e. offsets 0x80..); [6:2] is the register word.
     assign wa = i_wb_addr[6:2];
     assign acc = i_wb_cyc && i_wb_stb && (i_wb_addr[15:7] == 9'd0);
     assign jacc = i_wb_cyc && i_wb_stb && (i_wb_addr[15:7] == 9'd1);
@@ -769,6 +787,8 @@ module wb_camera #(
     //--------------------------------------------------------------------------
     logic jwr;
     assign jwr = wr && jacc;
+    // Pop the encoder's output word when a JPG_DATA read takes it; pop the
+    // length queue when JPG_LEN is read.
     assign jd_rd  = jd_pend ? jenc_valid : (rd && jacc && (wa == J_DATA) && jenc_valid && !pix_rd_pend);
     assign lq_pop = rd && jacc && (wa == J_LEN) && (lq_n != 3'd0) && !pix_rd_pend && !jd_pend;
 
@@ -847,7 +867,7 @@ module wb_camera #(
         .o_len         (jenc_len)
     );
 
-    // unused
+    // unused (keeps lint quiet about the deliberately ignored inputs)
     logic unused_ok;
     assign unused_ok = &{1'b0, i_wb_sel, rx_y[0]};
 

@@ -8,7 +8,7 @@
 //         so they can go straight into esp_downscale (DEPTH24 = 0) and/or the
 //         RX FIFO.
 //
-// Works around three core_jpeg (commit bb03cce) problems without changing it:
+// Works around four core_jpeg (commit bb03cce) problems without changing it:
 //   1. inport_last makes jpeg_input accept a word after its first byte, which
 //      can drop the image's closing FF D9.  last is never used; the final word
 //      is padded with 00 bytes, which the core ignores after EOI.
@@ -64,8 +64,8 @@ module jpeg_rx #(
     // bytes -> 32-bit words, first byte in [7:0] (workarounds 1 and 2)
     //--------------------------------------------------------------------------
     logic [31:0] word;
-    logic [1:0]  nbytes;
-    logic        word_full;
+    logic [1:0]  nbytes;		// bytes already in `word`
+    logic        word_full;		// `word` is offered to the core
     wire         word_accept;
 
     // after o_done: sink the rest of the file (see note 4 above)

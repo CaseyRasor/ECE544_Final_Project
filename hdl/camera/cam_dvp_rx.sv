@@ -98,7 +98,9 @@ module cam_dvp_rx (
         d_hist[3] <= d_hist[2];
     end
 
-    // tap 0 = this cycle's edge with this cycle's data
+    // tap 0 = this cycle's edge with this cycle's data; taps 1-3 delay the
+    // edge and the data together, so the byte is always the one present
+    // i_dly cycles after the edge.
     logic       take;
     logic [7:0] byte_in;
     always_comb begin
@@ -113,6 +115,7 @@ module cam_dvp_rx (
     //--------------------------------------------------------------------------
     // Frame / line framing
     //--------------------------------------------------------------------------
+    // href_act: HREF in its active level (after the polarity setting)
     logic href_act, vs_now;
     assign href_act = hr_s[1] ^ i_href_pol;
     assign vs_now   = vs_s[1];
@@ -127,7 +130,7 @@ module cam_dvp_rx (
 
     logic        phase;			// 1: holding the first byte of a pixel
     logic [7:0]  first;
-    logic [11:0] x, y;
+    logic [11:0] x, y;		// next pixel's column, current line
 
     always_ff @(posedge i_clk) begin
         o_frame_start <= 1'b0;
@@ -170,6 +173,7 @@ module cam_dvp_rx (
                     o_lines <= y + 12'd1;
                 end
             end
+            // A sampled byte inside a line: two bytes make one pixel.
             else if (take && href_act) begin
                 if (!phase) begin
                     first <= byte_in;

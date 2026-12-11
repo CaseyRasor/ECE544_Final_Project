@@ -494,6 +494,8 @@ module wb_esp_spi #(
                 rx_crc <= crc32_byte(rx_crc, spi_rx_byte);
 
             // ---- write sequencer: one byte per cycle into the TX FIFO ----
+            // A TXDATA/TXDATA32 write loads wpend_word/wpend_cnt; the bytes go
+            // in low byte first and the ACK is given with the last one.
             if (tx_wr) begin
                 wpend_word <= {8'h00, wpend_word[31:8]};
                 wpend_cnt  <= wpend_cnt - 3'd1;
@@ -502,6 +504,10 @@ module wb_esp_spi #(
             end
 
             // ---- read sequencer: pop, then capture one cycle later ----
+            // A multi-byte read (RXDATA32 / RXPIX32: 4 bytes, RXPIX888: 6)
+            // pops one byte per clock (pop_left) and, because the FIFO output
+            // is registered, stores each byte one clock later into rd_word
+            // (cap_left / cap_idx).  The ACK carries the assembled word.
             if (cpu_rd)
                 pop_left <= pop_left - 3'd1;
 
@@ -565,6 +571,7 @@ module wb_esp_spi #(
                     endcase
                 end
                 else begin
+                    // Remember the output format for this read (see rd_out).
                     rd_swap <= (local_word_addr == REG_RXPIX32);
                     rd_888  <= (local_word_addr == REG_RXPIX888);
                     case (local_word_addr)
@@ -731,6 +738,8 @@ module wb_esp_spi #(
     //--------------------------------------------------------------------------
     // Transaction state
     //--------------------------------------------------------------------------
+    // rx_idx / tx_idx: position in the transaction (0-7 header, 8 = payload,
+    // where they stay).  rx_payload: this received byte is WRITE payload.
     assign rx_payload = (rx_idx == 4'(HDR_LEN)) && cmd[CMD_WRITE];
 
     always_ff @(posedge i_clk) begin
@@ -761,6 +770,7 @@ module wb_esp_spi #(
                 if ((rx_idx == 4'd0) && spi_rx_byte[CMD_QUAD])
                     rx_idx <= 4'(HDR_LEN);
 
+                // Header bytes: 0 = CMD, 4-7 = MAILBOX (big-endian).
                 case (rx_idx)
                     4'd0: cmd <= spi_rx_byte;
                     4'd4, 4'd5, 4'd6: mbox_sh <= {mbox_sh[15:0], spi_rx_byte};

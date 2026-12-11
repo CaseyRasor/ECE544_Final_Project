@@ -6,6 +6,9 @@ Usage: python make_lcd_font.py <font_rom_cp437_8x16.mem> <MBWB_LCD_font.c>
 import sys
 
 src, dst = sys.argv[1], sys.argv[2]
+
+# Read the .mem file: one hex byte per line (a glyph row), // comments
+# allowed; 256 glyphs x 16 rows = 4096 lines.
 rows = []
 with open(src, encoding="utf-8") as f:
     for line in f:
@@ -15,6 +18,9 @@ with open(src, encoding="utf-8") as f:
 if len(rows) != 4096:
     sys.exit(f"expected 4096 rows, got {len(rows)}")
 
+# Emit the C source: file header, then one line of 16 row bytes per glyph,
+# commented with the character (or its code if not printable / a backslash,
+# which would otherwise end the comment line badly).
 out = []
 out.append("/**")
 out.append(" * @file    MBWB_LCD_font.c")

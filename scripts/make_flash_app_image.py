@@ -40,12 +40,19 @@ PT_LOAD = 1
 
 
 def read_load_segments(elf: bytes):
+    """Return (entry point, [(load address, file bytes, memory size)]).
+
+    Parses just enough of a 32-bit little-endian ELF: the file header and the
+    program header table.  Loadable (PT_LOAD) segments with memory are kept;
+    memory size beyond the file bytes is .bss, which the bootloader zeroes.
+    """
     if elf[:4] != b"\x7fELF":
         sys.exit("error: not an ELF file")
     if elf[4] != 1:
         sys.exit("error: expected a 32-bit ELF")
     if elf[5] != 1:
         sys.exit("error: expected a little-endian ELF (MicroBlaze on 7-series AXI)")
+    # ELF header fields from offset 16 (after the e_ident bytes).
     (e_type, e_machine, _ver, e_entry, e_phoff, _shoff, _flags, _ehsize,
      e_phentsize, e_phnum) = struct.unpack_from("<HHIIIIIHHH", elf, 16)
     if e_machine != 189:    # EM_MICROBLAZE
@@ -63,6 +70,8 @@ def read_load_segments(elf: bytes):
 
 
 def check_segment(addr, size):
+    """Exit unless the segment lies in the vector area or in DDR2, the only
+    places flash_bootloader.c will write."""
     in_vec = addr + size <= VEC_END
     in_ddr = DDR_BASE <= addr and addr + size <= DDR_BASE + DDR_SIZE
     if not (in_vec or in_ddr):
@@ -81,6 +90,8 @@ def main():
     if len(segs) > MAX_SEGS:
         sys.exit(f"error: {len(segs)} segments, the bootloader takes at most {MAX_SEGS}")
 
+    # Lay out header, segment table, then each segment's data (4-byte
+    # aligned) and record where each one went.
     offset = HDR_BYTES + SEG_BYTES * len(segs)
     table, blobs = b"", b""
     for addr, data, memsz in segs:
@@ -95,6 +106,7 @@ def main():
     size = offset
     if size > MAX_IMAGE:
         sys.exit(f"error: image is {size} bytes, more than the {MAX_IMAGE} bytes reserved in flash")
+    # The header CRC covers the first 20 header bytes and the segment table.
     head = struct.pack("<IIIII", MAGIC, VERSION, entry, len(segs), size)
     hdr_crc = zlib.crc32(head + table)
     image = head + struct.pack("<I", hdr_crc) + table + blobs

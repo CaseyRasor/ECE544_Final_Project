@@ -16,6 +16,16 @@
  *
  * If the FIFO is full, the hardware withholds the bus acknowledge until space
  * is available, so the driver never needs to poll before writing.
+ *
+ * Drawing model: the ST7796S keeps its own frame memory.  To draw anything the
+ * driver sets an address window (CASET / RASET), issues RAMWR, and then streams
+ * exactly width x height RGB565 pixels; the panel fills the window row by row.
+ * Every primitive below (rectangles, characters, images) reduces to that.
+ *
+ * The file is organised as: driver state, the panel's power-up table,
+ * initialization / panel control, low-level command access, graphics
+ * primitives, text at pixel positions, a scrolling text console with a small
+ * printf, and private helpers.
  */
 /* SPDX-License-Identifier: MIT */
 
@@ -24,6 +34,8 @@
 #include <stdarg.h>
 #include <stddef.h>
 
+/* Millisecond delay used during panel bring-up.  Can be overridden (e.g. with
+ * vTaskDelay) by defining MBWB_LCD_DELAY_MS before this point. */
 #ifndef MBWB_LCD_DELAY_MS
 #include "sleep.h"
 #define MBWB_LCD_DELAY_MS(Ms)   usleep((u32)(Ms) * 1000U)
@@ -58,12 +70,15 @@ static u32 MBWB_LCD_CursorCol  = 0U;
 /*  ST7796S initialization sequence                                           */
 /* -------------------------------------------------------------------------- */
 
+/* One entry of the power-up table: a command, up to 14 parameter bytes, and
+ * how long to wait after it (the controller needs time after reset, sleep-out
+ * and the analog/gamma settings). */
 typedef struct
 {
     u8  Command;
-    u8  Length;
+    u8  Length;         /* number of valid bytes in Data */
     u8  Data[14];
-    u16 DelayMs;
+    u16 DelayMs;        /* 0 = no wait */
 } MBWB_LCD_InitCmd;
 
 /*
@@ -78,24 +93,27 @@ static const MBWB_LCD_InitCmd MBWB_LCD_InitSequence[] =
     { ST7796_CSCON,   1U,  { 0x96 }, 0U },              /* enable command 2 part II */
     { ST7796_COLMOD,  1U,  { 0x55 }, 0U },              /* 16 bits/pixel */
     { ST7796_DIC,     1U,  { 0x01 }, 0U },              /* 1-dot inversion */
-    { ST7796_DFC,     3U,  { 0x80, 0x02, 0x3B }, 0U },
-    { ST7796_DOCA,    8U,  { 0x40, 0x8A, 0x00, 0x00, 0x29, 0x19, 0xA5, 0x33 }, 0U },
-    { ST7796_PWR2,    1U,  { 0x06 }, 0U },
-    { ST7796_PWR3,    1U,  { 0xA7 }, 0U },
-    { ST7796_VCMPCTL, 1U,  { 0x18 }, 120U },
+    { ST7796_DFC,     3U,  { 0x80, 0x02, 0x3B }, 0U },  /* display function control: 480 lines */
+    { ST7796_DOCA,    8U,  { 0x40, 0x8A, 0x00, 0x00, 0x29, 0x19, 0xA5, 0x33 }, 0U },  /* output timing */
+    { ST7796_PWR2,    1U,  { 0x06 }, 0U },              /* power control 2 (vendor value) */
+    { ST7796_PWR3,    1U,  { 0xA7 }, 0U },              /* power control 3 (vendor value) */
+    { ST7796_VCMPCTL, 1U,  { 0x18 }, 120U },            /* VCOM voltage */
+    /* Positive / negative gamma correction curves (vendor values). */
     { ST7796_PGC,     14U, { 0xF0, 0x09, 0x0B, 0x06, 0x04, 0x15, 0x2F,
                              0x54, 0x42, 0x3C, 0x17, 0x14, 0x18, 0x1B }, 0U },
     { ST7796_NGC,     14U, { 0xE0, 0x09, 0x0B, 0x06, 0x04, 0x03, 0x2B,
                              0x43, 0x42, 0x3B, 0x16, 0x14, 0x17, 0x1B }, 120U },
     { ST7796_CSCON,   1U,  { 0x3C }, 0U },              /* disable command 2 part I  */
     { ST7796_CSCON,   1U,  { 0x69 }, 120U },            /* disable command 2 part II */
-    { ST7796_NORON,   0U,  { 0 }, 10U },
+    { ST7796_NORON,   0U,  { 0 }, 10U },                /* normal display mode */
 };
 
 #define MBWB_LCD_INIT_SEQUENCE_LENGTH \
     (sizeof(MBWB_LCD_InitSequence) / sizeof(MBWB_LCD_InitSequence[0]))
 
 /* MADCTL value for each rotation (before the color-order bit is added). */
+/* MX / MY mirror the column / row address order; MV swaps rows and columns,
+ * which turns the 320 x 480 portrait panel into a 480 x 320 landscape one. */
 static const u8 MBWB_LCD_MadctlRotation[4] =
 {
     ST7796_MADCTL_MX,                                       /* portrait           */
@@ -129,6 +147,7 @@ int MBWB_LCD_initialize(UINTPTR BaseAddress)
 
     MBWB_LCD_BaseAddress = BaseAddress;
 
+    /* The ID register confirms the bitstream contains the LCD peripheral. */
     if (MBWB_L_readReg(MBWB_LCD_BaseAddress, MBWB_LCD_ID_REG) !=
         MBWB_LCD_ID_VALUE)
     {
@@ -160,6 +179,8 @@ int MBWB_LCD_initialize(UINTPTR BaseAddress)
 
         if (Cmd->DelayMs != 0U)
         {
+            /* The delay must start after the command has actually left the
+             * FIFO, not when it was queued. */
             MBWB_LCD_waitIdle();
             MBWB_LCD_DELAY_MS(Cmd->DelayMs);
         }
@@ -185,6 +206,7 @@ int MBWB_LCD_initialize(UINTPTR BaseAddress)
 /***** MBWB_LCD_setClockDivider() - Set the SPI clock divider. *****/
 void MBWB_LCD_setClockDivider(u8 ClockDivider)
 {
+    /* Change the SPI clock only between transfers, never mid-byte. */
     MBWB_LCD_waitIdle();
     MBWB_L_writeReg(MBWB_LCD_BaseAddress, MBWB_LCD_CLKDIV_REG,
                     (u32)ClockDivider & MBWB_LCD_CLKDIV_MASK);
@@ -240,6 +262,7 @@ void MBWB_LCD_setRotation(u32 Rotation)
 
     MBWB_LCD_writeCommandData(ST7796_MADCTL, &Madctl, 1U);
 
+    /* Odd rotations are landscape: width and height swap. */
     if ((Rotation & 0x1U) != 0U)
     {
         MBWB_LCD_Width  = (s32)MBWB_LCD_NATIVE_HEIGHT;
@@ -350,6 +373,8 @@ void MBWB_LCD_writeCommandData(u8 Command, const u8 *Data, u32 Length)
 /***** MBWB_LCD_setWindow() - Set the drawing window and start RAMWR. *****/
 void MBWB_LCD_setWindow(u32 X0, u32 Y0, u32 X1, u32 Y1)
 {
+    /* CASET / RASET each take a 16-bit start and end (inclusive), MSB
+     * first.  RAMWR then starts writing at (X0, Y0). */
     MBWB_LCD_writeCommand(ST7796_CASET);
     MBWB_LCD_writeData((u8)(X0 >> 8U));
     MBWB_LCD_writeData((u8)X0);
@@ -385,6 +410,12 @@ void MBWB_LCD_writePixels(const u16 *Pixels, u32 Count)
 /***** MBWB_LCD_writeColor() - Queue Count copies of one color. *****/
 void MBWB_LCD_writeColor(u16 Color, u32 Count)
 {
+    /*
+     * The hardware fill command repeats one pixel FILLCNT times from a single
+     * FIFO entry, so a full-screen clear costs only a few bus writes.  Counts
+     * larger than the FILLCNT field are split into chunks; a chunk of one
+     * pixel uses the plain DATA16 register instead.
+     */
     while (Count != 0U)
     {
         u32 Chunk = (Count > MBWB_LCD_FILLCNT_MASK) ? MBWB_LCD_FILLCNT_MASK
@@ -445,6 +476,7 @@ void MBWB_LCD_drawLine(s32 X0, s32 Y0, s32 X1, s32 Y1, u16 Color)
 {
     s32 Dx, Dy, Sx, Sy, Err;
 
+    /* Horizontal and vertical lines are a single filled rectangle (fast). */
     if (Y0 == Y1)
     {
         if (X1 < X0) { s32 T = X0; X0 = X1; X1 = T; }
@@ -459,6 +491,11 @@ void MBWB_LCD_drawLine(s32 X0, s32 Y0, s32 X1, s32 Y1, u16 Color)
         return;
     }
 
+    /*
+     * General case: Bresenham's algorithm in its all-octant integer form.
+     * Err tracks the distance of the ideal line from the current pixel; each
+     * step moves in x, in y, or in both, whichever keeps |Err| smallest.
+     */
     Dx  = (X1 > X0) ? (X1 - X0) : (X0 - X1);
     Dy  = (Y1 > Y0) ? (Y0 - Y1) : (Y1 - Y0);   /* negative */
     Sx  = (X0 < X1) ? 1 : -1;
@@ -531,6 +568,9 @@ void MBWB_LCD_drawCircle(s32 X0, s32 Y0, s32 Radius, u16 Color)
         return;
     }
 
+    /* Walk one octant (from angle 0 up to 45 degrees) and mirror each point
+     * into the other seven.  Err is the midpoint decision variable: it says
+     * whether the next pixel stays on this column or steps inward. */
     while (X >= Y)
     {
         MBWB_LCD_drawPixel(X0 + X, Y0 + Y, Color);
@@ -602,6 +642,8 @@ void MBWB_LCD_drawImage(s32 X, s32 Y, u32 Width, u32 Height,
 
     MBWB_LCD_setWindow((u32)Cx, (u32)Cy, (u32)(Cx + Cw - 1), (u32)(Cy + Ch - 1));
 
+    /* Send only the visible part of each source row; the offsets skip the
+     * rows and columns that were clipped off the top and left. */
     for (Row = 0; Row < Ch; Row++)
     {
         const u16 *Src = Pixels + ((u32)(Cy - Y + Row) * Width) + (u32)(Cx - X);
@@ -617,6 +659,7 @@ void MBWB_LCD_drawImage(s32 X, s32 Y, u32 Width, u32 Height,
 void MBWB_LCD_drawChar(s32 X, s32 Y, char Character,
                        u16 Foreground, u16 Background, u32 Scale)
 {
+    /* Each glyph is 16 bytes, one per row; bit 7 is the leftmost pixel. */
     const u8 *Glyph = &MBWB_LCD_Font8x16[(u32)(u8)Character * MBWB_LCD_FONT_HEIGHT];
     s32 CellW, CellH;
     u32 GlyphRow, Repeat, Bit, Dup;
@@ -629,6 +672,7 @@ void MBWB_LCD_drawChar(s32 X, s32 Y, char Character,
     CellW = (s32)(MBWB_LCD_FONT_WIDTH * Scale);
     CellH = (s32)(MBWB_LCD_FONT_HEIGHT * Scale);
 
+    /* Entirely off screen: nothing to draw. */
     if ((X >= MBWB_LCD_Width) || (Y >= MBWB_LCD_Height) ||
         (X + CellW <= 0) || (Y + CellH <= 0))
     {
@@ -654,6 +698,8 @@ void MBWB_LCD_drawChar(s32 X, s32 Y, char Character,
     }
 
     /* Fully visible: one window, stream the cell. */
+    /* Each glyph row is sent Scale times, and each bit Scale times within the
+     * row, which enlarges the 8x16 glyph to (8*Scale) x (16*Scale). */
     MBWB_LCD_setWindow((u32)X, (u32)Y, (u32)(X + CellW - 1), (u32)(Y + CellH - 1));
 
     for (GlyphRow = 0U; GlyphRow < MBWB_LCD_FONT_HEIGHT; GlyphRow++)
@@ -772,6 +818,10 @@ void MBWB_LCD_home(void)
 }
 
 /***** MBWB_LCD_putChar() - Write one character at the console cursor. *****/
+/* '\n' moves to the next row (clearing it), '\r' returns to column 0; any
+ * other character is drawn and the cursor advances, wrapping at the right
+ * edge.  The console wraps from the last row back to the top instead of
+ * scrolling (scrolling would mean redrawing the whole screen over SPI). */
 void MBWB_LCD_putChar(char Character)
 {
     if (Character == '\n')
@@ -815,6 +865,11 @@ void MBWB_LCD_putString(const char *String)
 }
 
 /***** MBWB_LCD_printf() - Formatted console output. *****/
+/*
+ * A deliberately small printf (no floating point, no heap): supports
+ * %c %s %d %i %u %x %X %p %%, an optional '0' flag and a field width, e.g.
+ * "%08X" or "%5d".  Unknown conversions are printed literally.
+ */
 void MBWB_LCD_printf(const char *Format, ...)
 {
     va_list Arguments;
@@ -828,6 +883,7 @@ void MBWB_LCD_printf(const char *Format, ...)
 
     while (*Format != '\0')
     {
+        /* Ordinary characters are copied straight through. */
         if (*Format != '%')
         {
             MBWB_LCD_putChar(*Format);
@@ -849,6 +905,7 @@ void MBWB_LCD_printf(const char *Format, ...)
             u32 Width = 0U;
             char Conversion;
 
+            /* Parse "[0][width]" then the conversion character. */
             if (*Format == '0')
             {
                 ZeroPad = true;
@@ -1029,6 +1086,8 @@ static void MBWB_LCD_putUnsigned(u32 Value, u32 Base, bool Uppercase,
         return;
     }
 
+    /* Digits come out least-significant first; they are printed in reverse
+     * after the padding. */
     do
     {
         Buffer[NumDigits] = Digits[Value % Base];
@@ -1059,6 +1118,7 @@ static void MBWB_LCD_putSigned(s32 Value, u32 Width, char PadChar)
     if (Value < 0)
     {
         MBWB_LCD_putChar('-');
+        /* Negate in unsigned arithmetic so INT32_MIN works too. */
         Magnitude = 0U - (u32)Value;
 
         if (Width > 0U)

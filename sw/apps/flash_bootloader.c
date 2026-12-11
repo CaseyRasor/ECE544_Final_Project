@@ -106,6 +106,7 @@ static inline void qspi_wr(u32 reg, u32 v) { Xil_Out32(QSPI_BASE + reg, v); }
 static u8 seg_table[MAX_SEGS * IMG_SEG_BYTES];
 static u8 vectors[VEC_END];     /* app vectors, applied just before the jump */
 
+/* Little-endian 32-bit field from a byte buffer (no alignment needed). */
 static u32 get32(const u8 *p)
 {
     return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
@@ -116,6 +117,8 @@ static u32 crc32_update(u32 crc, const volatile u8 *p, u32 n)
 {
     while (n--) {
         crc ^= *p++;
+        /* (0 - lsb) is all ones when the low bit is set: a branch-free
+         * "if (crc & 1) crc ^= poly" after the shift. */
         for (u32 k = 0; k < 8U; k++) crc = (crc >> 1) ^ (0xEDB88320U & (0U - (crc & 1U)));
     }
     return crc;
@@ -132,6 +135,8 @@ static inline uintptr_t opaque_addr(uintptr_t a)
     return a;
 }
 
+/* Fatal error: report it on the UART and stop (never jump into a partly
+ * loaded application). */
 static void halt(const char *why)
 {
     xil_printf("\r\n[boot] FAILED: %s\r\n", why);
@@ -156,6 +161,8 @@ static void qspi_settle(void)
     for (volatile u32 i = 0; i < 64U; i++) { }
 }
 
+/* Reset the AXI Quad SPI core and leave it as an idle, polled master with
+ * manual slave select, transfers inhibited and both FIFOs empty. */
 static void qspi_init(void)
 {
     qspi_wr(QSPI_SRR, 0x0AU);                   /* reset the core (16 AXI clocks) */
@@ -203,6 +210,9 @@ static bool qspi_xfer(const u8 *tx, u32 ntx, volatile u8 *rx, u32 nrx)
     return (got == total) && ((qspi_rd(QSPI_SR) & SR_CMD_ERR) == 0U);
 }
 
+/* Read len bytes from flash address addr.  Each READ command (1 opcode + 3
+ * address bytes) plus its data must fit in the 256-byte FIFO, so long reads
+ * are split into CHUNK_MAX-byte commands. */
 static bool flash_read(u32 addr, volatile u8 *dst, u32 len)
 {
     while (len != 0U) {
@@ -218,6 +228,8 @@ static bool flash_read(u32 addr, volatile u8 *dst, u32 len)
 
 /* ---------------- image checks ---------------- */
 
+/* True if [a, a + n) lies inside [base, base + size).  Written so that no
+ * intermediate sum can overflow 32 bits. */
 static bool in_range(u32 a, u32 n, u32 base, u32 size)
 {
     return a >= base && n <= size && (a - base) <= size - n;
@@ -252,6 +264,8 @@ int main(void)
     if (size < IMG_HDR_BYTES + nseg * IMG_SEG_BYTES || size > FLASH_SIZE - FLASH_APP_OFFSET)
         halt("bad image size");
 
+    /* Segment table, then the header CRC over header (minus its CRC field)
+     * and table together. */
     const u32 table_bytes = nseg * IMG_SEG_BYTES;
     if (!flash_read(FLASH_APP_OFFSET + IMG_HDR_BYTES, seg_table, table_bytes))
         halt("flash read error (segment table)");

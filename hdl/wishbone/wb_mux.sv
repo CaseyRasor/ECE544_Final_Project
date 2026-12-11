@@ -137,6 +137,7 @@ module wb_mux #(
     output logic [DW-1:0]   o_wb_data
 );
 
+    // Region numbers of the real devices; regions 2 and 7 fall through to wb_err.
     localparam logic [2:0] R_S0 = 3'd0;
     localparam logic [2:0] R_S1 = 3'd1;
     localparam logic [2:0] R_S3 = 3'd3;
@@ -146,7 +147,7 @@ module wb_mux #(
 
     // Retain one accepted request until its ACK (see header) and stall the
     // bridge meanwhile.  bus_* is what the slaves and the decoder see.
-    logic            pending;
+    logic            pending;	// a request was accepted and is waiting for its ACK
     logic [AW-1:0]   held_addr, bus_addr;
     logic [DW-1:0]   held_data, bus_data;
     logic [DW/8-1:0] held_sel,  bus_sel;
@@ -213,7 +214,8 @@ module wb_mux #(
     assign o_s5_sel   = bus_sel;
     assign o_s6_sel   = bus_sel;
 
-    // Generate cyc/stb/we per slave
+    // Generate cyc/stb/we per slave: only the addressed slave sees CYC/STB;
+    // all slaves share the address, data, sel and we lines.
     assign o_s0_cyc  = i_wb_cyc && sel_s0;
     assign o_s0_stb  = bus_stb && sel_s0;
     assign o_s0_we   = bus_we;
@@ -242,7 +244,7 @@ module wb_mux #(
     assign o_s6_stb  = bus_stb && sel_s6;
     assign o_s6_we   = bus_we;
 
-    // ACK mux
+    // ACK mux: return the ACK of the slave the (held) address selects
     always_comb begin
         case (region)
             R_S0:    slave_ack = i_s0_ack;

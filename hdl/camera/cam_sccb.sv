@@ -72,9 +72,10 @@ module cam_sccb (
     logic [2:0] bidx;		// byte index within the current half
     logic [2:0] nbytes;		// bytes in the current half
     logic       half2;		// in the read half of a read
-    logic       rd_cmd;
-    logic [7:0] tx;		// byte being sent
-    logic [7:0] rx;
+    logic       rd_cmd;		// the command is a read
+    logic [7:0] tx;		// byte being sent, MSB first (shifted left per bit)
+    logic [7:0] rx;		// byte being received, MSB first
+    // command latched at i_start (inputs may change while busy)
     logic [15:0] reg_a;
     logic [7:0]  wdata;
     logic [7:0]  id;
@@ -116,6 +117,7 @@ module cam_sccb (
             id        <= '0;
         end
         else begin
+            // Quarter-bit timer: runs only while a command is in progress.
             if (state == S_IDLE) qcnt <= '0;
             else                 qcnt <= qtick ? 16'd0 : qcnt + 16'd1;
 
@@ -131,6 +133,8 @@ module cam_sccb (
                         wdata  <= i_wdata;
                         id     <= i_id;
                         half2  <= 1'b0;
+                        // write: ID, REG hi, REG lo, DATA; read (first half):
+                        // ID, REG hi, REG lo
                         nbytes <= i_read ? 3'd3 : 3'd4;
                         q      <= '0;
                         state  <= S_START;
@@ -181,6 +185,8 @@ module cam_sccb (
                         end
                         default: begin
                             o_scl_low <= 1'b1;
+                            // After bit 7 comes the ACK slot (bitn 8); after
+                            // the ACK, move to the next byte or STOP.
                             if (bitn != 4'd8) begin
                                 tx   <= {tx[6:0], 1'b0};
                                 bitn <= bitn + 4'd1;
@@ -219,7 +225,7 @@ module cam_sccb (
                     q <= q + 2'd1;
                     if (q == 2'd3) begin
                         half2  <= 1'b1;
-                        nbytes <= 3'd2;
+                        nbytes <= 3'd2;	// ID|1, then the data byte
                         state  <= S_START;
                     end
                 end
