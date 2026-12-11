@@ -1,4 +1,4 @@
-// Screen layout, the same as the FPGA app (test_mbwb_esp_image_freertos.c),
+// Screen layout, the same as the FPGA app (sw/apps/final_app/display_task.c),
 // portrait 320 x 480:
 //     y   0.. 79   image number | expected class
 //     y  80..399   the 320 x 320 image; result bar over its bottom 64 rows

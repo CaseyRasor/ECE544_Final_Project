@@ -31,7 +31,7 @@ import fpga_reference as ref  # noqa: E402
 HERE = Path(__file__).resolve().parent.parent
 IMAGES = HERE.parent / 'ESP32_bridge' / 'images'
 CLASSES = ['bird', 'cat', 'dog', 'horse']
-FPGA_CYCLES = 1678363            # cnn_core.sv, 128x128 (sw/apps/test_mbwb_cnn_freertos.c)
+FPGA_CYCLES = 1678363            # cnn_core.sv, 128x128 (CNN cycle counter)
 FPGA_HZ = 150e6                  # CNN clock (clk_out4 behind wb_cnn_cdc)
 
 

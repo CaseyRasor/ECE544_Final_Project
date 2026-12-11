@@ -4,7 +4,7 @@
  *
  * Feeds whole images (RGB565 and RGB888; random, all-white and all-black)
  * one byte every 4 clocks (the module's fastest rate) and compares the 12288
- * output words with a model of the MicroBlaze downscale (downscale_row() in sw/apps/test_mbwb_esp_image_freertos.c).  Also checks
+ * output words with a model of the MicroBlaze downscale (downscale_row() in sw/apps/final_app/cnn_task.c).  Also checks
  * that a restart mid-image starts clean and that bytes after row 319 are
  * ignored.
  */
