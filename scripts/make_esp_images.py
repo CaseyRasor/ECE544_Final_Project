@@ -13,7 +13,7 @@ Outputs (default: PlatformIO/ESP32_bridge/images/):
                   NN_name_128.png  : the FPGA's 128x128 area-filtered RGB input
 
 Usage (from the repo root):
-  py -3 -I scripts/make_esp_images.py ["animal pics"] [out_dir]
+  py -3 -I scripts/make_esp_images.py <photo folder> [out_dir]
 """
 import re
 import sys
@@ -26,7 +26,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'Verilog-MobileNet/tools'))
 from make_animal_photo_datasets import downscale_128, from_rgb565, to_rgb565
 
-SRC = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / 'animal pics'
+if len(sys.argv) < 2:
+    sys.exit('usage: make_esp_images.py <photo folder> [out_dir]')
+SRC = Path(sys.argv[1])
 OUT = Path(sys.argv[2]) if len(sys.argv) > 2 else ROOT / 'PlatformIO/ESP32_bridge/images'
 
 SIZE = 320

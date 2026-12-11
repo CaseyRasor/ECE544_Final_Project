@@ -11,7 +11,7 @@
 - approving the plan (peripheral, driver, app) and setting the method:
   compile and simulate each part before moving to the next;
 - choosing and researching the hardware (Waveshare OV5640 board (B)) and
-  collecting its documentation (`camera_datasheets/`), and the PWDN resistor
+  collecting its documentation, and the PWDN resistor
   check before wiring.
 
 Claude (AI assistant) wrote the low-level code to Casey's design: the

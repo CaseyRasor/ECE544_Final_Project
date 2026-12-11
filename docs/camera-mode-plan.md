@@ -139,7 +139,7 @@ uses neither (no frame buffer in BRAM, no multipliers).
 Moved from JC + JD on 2026-12-04, when the LCD moved to JC and the ESP32 to JD.
 Same Pmod pin numbers, so the wiring and colours below are unchanged.
 
-### Board facts (confirmed from `camera_datasheets/`, 2026-12-03)
+### Board facts (confirmed from the Waveshare documentation, 2026-12-03)
 
 From the Waveshare schematic (`OV5640-Camera-Board-Schematic_(1).pdf`), the
 user manual and Waveshare's STM32 example code:
