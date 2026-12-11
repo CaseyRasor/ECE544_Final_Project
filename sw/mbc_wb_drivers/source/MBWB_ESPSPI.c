@@ -877,6 +877,19 @@ void MBWB_ESPSPI_interruptHandler(void *CallbackRef)
     }
 }
 
+/***** MBWB_ESPSPI_enableMailboxInterrupt() - Polled receive, mailbox IRQ. *****/
+void MBWB_ESPSPI_enableMailboxInterrupt(bool Enable)
+{
+    if (Enable)
+    {
+        ESPSPI_updateCtrl(MBWB_ESPSPI_CTRL_MBOX_IRQ_EN_MASK, 0U, 0U);
+    }
+    else
+    {
+        ESPSPI_updateCtrl(0U, MBWB_ESPSPI_CTRL_MBOX_IRQ_EN_MASK, 0U);
+    }
+}
+
 /***** MBWB_ESPSPI_getInterruptCount() *****/
 u32 MBWB_ESPSPI_getInterruptCount(void)
 {

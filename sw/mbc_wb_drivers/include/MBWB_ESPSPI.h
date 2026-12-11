@@ -385,6 +385,18 @@ void MBWB_ESPSPI_setCallback(MBWB_ESPSPI_Callback Callback, void *CallbackRef);
  */
 void MBWB_ESPSPI_interruptHandler(void *CallbackRef);
 
+/**
+ * @brief Interrupt on the mailbox only, with receive left polled.
+ *
+ * Sets or clears CTRL.MBOX_IRQ_EN without switching to interrupt-driven
+ * receive: the RX FIFO stays the application's to read. The IRQ line
+ * (MBWB_ESPSPI_INTERRUPT_ID) is high while STATUS.MBOX is set, so the
+ * application's own handler must call MBWB_ESPSPI_getMailbox(), which takes
+ * the word and clears STATUS.MBOX. Do not use together with
+ * MBWB_ESPSPI_enableRxInterrupt().
+ */
+void MBWB_ESPSPI_enableMailboxInterrupt(bool Enable);
+
 /** @brief Number of times the interrupt handler has run (for diagnostics). */
 u32 MBWB_ESPSPI_getInterruptCount(void);
 

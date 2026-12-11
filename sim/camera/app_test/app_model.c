@@ -46,16 +46,18 @@ static size_t esp_tx_n;
 #define CHECK(c, ...) do { if (!(c)) { printf("\n  FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); errors++; } } while (0)
 
 static void sim_poll(void);
+#ifdef FINAL_APP
+void sim_rtos_preempt(void);
+static void advance(double us) { now_us += us; sim_poll(); sim_rtos_preempt(); }
+#else
 static void advance(double us) { now_us += us; sim_poll(); }
+#endif
 
 /* ------------------------------------------------------------------ console */
-void sim_printf(const char *fmt, ...)
+void sim_vprintf(const char *fmt, va_list ap)
 {
     char buf[1024];
-    va_list ap;
-    va_start(ap, fmt);
     int n = vsnprintf(buf, sizeof buf, fmt, ap);
-    va_end(ap);
     if (n < 0) return;
     fputs(buf, stdout);
     if (console_n + (size_t)n < sizeof console) {
@@ -63,6 +65,13 @@ void sim_printf(const char *fmt, ...)
         console_n += (size_t)n;
         console[console_n] = '\0';
     }
+}
+void sim_printf(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    sim_vprintf(fmt, ap);
+    va_end(ap);
 }
 static int said(const char *t)    { return strstr(console, t) != NULL; }
 static int esp_got(const char *t) { return strstr(esp_tx, t) != NULL; }
@@ -134,6 +143,10 @@ static void tx_byte(u8 c)
 
 /* ------------------------------------------------------------------ board I/O */
 static u32 sw, btn, leds;
+static u32 bio_en, bio_st;             /* IRQ_ENABLE, IRQ_STATUS (W1C) */
+#ifdef FINAL_APP
+static u32 bio_last;                   /* the inputs at the last look */
+#endif
 /* the LCD-speed switch: SW13 in final_application (-DFINAL_APP), SW14 in camera_app */
 #ifdef FINAL_APP
 #define SW_SLOW 0x2000U
@@ -155,7 +168,7 @@ static u32 lcd_clkdiv = 3, lcd_writes, lcd_bad_writes;
 static double lcd_busy_until;
 
 /* ------------------------------------------------------------------ ESP link */
-static u32 esp_mbox, esp_mbox_new, esp_user, esp_ds_en, esp_ds_count;
+static u32 esp_mbox, esp_mbox_new, esp_user, esp_ds_en, esp_ds_count, esp_ctrl;
 static int esp_ds_lag;      /* reads before the last word leaves the downscaler pipeline */
 
 /* ------------------------------------------------------------------ CNN */
@@ -163,7 +176,9 @@ static XInterruptHandler cnn_isr;
 static u32 cnn_irq_en, cnn_irq_st, cnn_starts, cnn_bad_starts;
 static int cnn_loaded;               /* the downscaler wrote the whole input (ABORT clears) */
 static double cnn_done_at = -1;
+#ifndef FINAL_APP
 static u32 notify;
+#endif
 
 /* ------------------------------------------------------------------ camera */
 static int    periph_present = 1, cam_present = 1;
@@ -337,7 +352,7 @@ u32 model_in32(UINTPTR a)
     if (a < 0x80000000U || a >= 0x80070000U) { CHECK(0, "read of %08lx", (unsigned long)a); return 0; }
     u32 region = (u32)((a >> 16) & 7U), off = (u32)(a & 0xFFFFU);
     switch (region) {
-    case 0: return off == 0 ? ((btn << 27) | sw) : off == 4 ? leds : 0U;
+    case 0: return off == 0 ? ((btn << 27) | sw) : off == 4 ? leds : off == 8 ? bio_en : off == 12 ? bio_st : 0U;
     case 1: return 0;
     case 3:
         if (off == 0x20) return 0x37373936U;
@@ -347,6 +362,7 @@ u32 model_in32(UINTPTR a)
         return 0;
     case 4:
         switch (off) {
+        case 0x00: return esp_ctrl;
         case 0x04: return 0x4U | (esp_mbox_new ? 0x100000U : 0U);
         case 0x08: return esp_user;
         case 0x14: return esp_mbox;
@@ -434,6 +450,8 @@ void model_out32(UINTPTR a, u32 v)
     u32 region = (u32)((a >> 16) & 7U), off = (u32)(a & 0xFFFFU);
     switch (region) {
     case 0: if (off == 4) leds = v & 0xFFFFU;
+            if (off == 8) bio_en = v;
+            if (off == 12) bio_st &= ~v;
             if (off == 0x20 || off == 0x24) rgb_led[(off - 0x20) / 4] = v;
             return;
     case 1: return;
@@ -445,6 +463,7 @@ void model_out32(UINTPTR a, u32 v)
         return;
     case 4:
         switch (off) {
+        case 0x00: esp_ctrl = v & ~0x30000U; return;     /* (not the FIFO flush pulses) */
         case 0x04: if (v & 0x100000U) esp_mbox_new = 0; return;
         case 0x08: esp_user = v; return;
         case 0x20: tx_byte((u8)v); return;
@@ -523,15 +542,52 @@ void model_out32(UINTPTR a, u32 v)
 
 void model_usleep(unsigned long us) { advance((double)us); }
 
-/* ------------------------------------------------------------------ FreeRTOS */
-static TaskFunction_t task_fn;
+/* ------------------------------------------------------------------ interrupts */
+static XInterruptHandler isr_tab[8];
+static int irq_off, crit_nesting, in_isr;
 BaseType_t xPortInstallInterruptHandler(uint8_t Id, XInterruptHandler H, void *Ref)
 {
     (void)Ref;
+    if (Id < 8) isr_tab[Id] = H;
     if (Id == 6) cnn_isr = H;
     return pdPASS;
 }
 void vPortEnableInterrupt(uint8_t Id) { (void)Id; }
+uint32_t sim_msr(void) { return (irq_off || in_isr) ? 0U : 2U; }
+void sim_irq_enable(int on) { irq_off = !on; }
+void sim_critical(int enter) { crit_nesting += enter ? 1 : -1; }
+int sim_irqs_masked(void) { return irq_off || crit_nesting || in_isr; }
+
+#ifdef FINAL_APP
+/* Level-sensitive interrupts, taken between register accesses while the
+ * CPU has interrupts on: the handler must clear its cause. */
+static unsigned isr_calls[8];
+static void run_isr(int id)
+{
+    const int saved = irq_off;
+    isr_calls[id]++;
+    in_isr = 1;
+    isr_tab[id](NULL);
+    in_isr = 0;
+    irq_off = saved;                    /* the MSR comes back on return */
+}
+static void dispatch_irqs(void)
+{
+    const u32 in = (btn << 27) | sw;
+    bio_st |= (in ^ bio_last) & 0xF800FFFFU;
+    bio_last = in;
+    for (int k = 0; k < 8 && !sim_irqs_masked(); k++) {
+        if (isr_tab[6] && (cnn_irq_st & cnn_irq_en & 3U))          run_isr(6);
+        else if (isr_tab[2] && (bio_st & bio_en))                   run_isr(2);
+        else if (isr_tab[5] && (esp_ctrl & 8U) && esp_mbox_new)     run_isr(5);
+        else break;
+    }
+}
+#endif
+
+/* ------------------------------------------------------------------ FreeRTOS */
+#ifndef FINAL_APP
+static TaskFunction_t task_fn;
 TickType_t xTaskGetTickCount(void) { return (TickType_t)(now_us / 1000.0); }
 void vTaskDelay(TickType_t t) { advance(t * 1000.0); }
 void sim_yield(void) { advance(5.0); }
@@ -545,6 +601,8 @@ BaseType_t xTaskCreate(TaskFunction_t f, const char *n, uint32_t s, void *a, UBa
     return pdPASS;
 }
 void vTaskStartScheduler(void) { task_fn(NULL); }
+UBaseType_t uxTaskGetSystemState(TaskStatus_t *t, UBaseType_t m, void *r) { (void)t; (void)m; (void)r; return 0; }
+BaseType_t xTaskGetSchedulerState(void) { return taskSCHEDULER_RUNNING; }
 
 /* The host model consumes each submitted preview immediately. Target
  * scheduling and overlapping LCD output are exercised on the FPGA. */
@@ -553,7 +611,6 @@ struct HostQueue {
     unsigned count;
 };
 static struct HostQueue free_frames, display_frames;
-static u32 cv_pictures;              /* CNN-view pictures (SW4) */
 
 /* The free-buffer queue holds pointers, the display queue DisplayFrames. */
 QueueHandle_t xQueueCreate(UBaseType_t length, UBaseType_t size)
@@ -578,6 +635,61 @@ BaseType_t xQueueReceive(QueueHandle_t queue, void *item, TickType_t wait)
     return pdPASS;
 }
 
+#endif /* !FINAL_APP */
+
+/* A frame submitted for display: a CNN-view picture or a whole preview.
+ * Returns 1 for a CNN-view picture. */
+static u32 cv_pictures;              /* CNN-view pictures (SW4) */
+#ifdef FINAL_APP
+static int check_display_frame(const DisplayFrame *job)
+{
+    const u16 *px = job->pixels;
+    if (job->cls != 0xFFU) return 0;     /* browser video (not in these scenarios) */
+    if (px[259U * 320U + 48U + 215U] == 0x2104U) {
+        /* SW4: the CNN input (the model's 0x40 bytes -> 0x4208) doubled at
+         * x 32..287, rows 0..255, black around it; score bars under it */
+        CHECK(px[0] == 0 && px[31] == 0 && px[32] == 0x4208U && px[255U * 320U + 287U] == 0x4208U &&
+              px[288] == 0 && px[256U * 320U + 32U] != 0x4208U,
+              "CNN view picture: %04x %04x %04x %04x", px[0], px[32], px[255U * 320U + 287U], px[288]);
+        CHECK(!lcd_owned_by_camera(), "CNN view while the camera owns the LCD");
+        cv_pictures++;
+        return 1;
+    }
+    bool complete = true;
+    for (u32 i = 0; i < 320U * 320U; i++) {
+        if (px[i] != (u16)i) complete = false;
+    }
+    CHECK(complete, "preview frame incomplete or pixel order reversed");
+    CHECK(!(m_sticky & 0x40000U), "overflowed preview submitted for display");
+    CHECK(!lcd_owned_by_camera(), "preview bypassed the display queue");
+    preview_frames++;
+    return 0;
+}
+#endif
+
+static void cnn_check_done(void)
+{
+    if (cnn_done_at >= 0 && now_us >= cnn_done_at) {
+        cnn_done_at = -1;
+        cnn_irq_st |= 1U;
+#ifndef FINAL_APP
+        if ((cnn_irq_en & 1U) && cnn_isr) cnn_isr(NULL);
+#endif
+    }
+}
+
+#ifdef FINAL_APP
+/* sim_rtos.c: every queue send; DisplayFrames are checked as submitted. */
+void sim_queue_send_hook(size_t item_size, const void *item)
+{
+    if (item_size == sizeof(DisplayFrame)) (void)check_display_frame(item);
+}
+void sim_rtos_set_send_hook(void (*hook)(size_t, const void *));
+double sim_now_us(void) { return now_us; }
+void sim_idle(double us) { advance(us); }
+static void finish(void);
+void sim_fail(const char *why) { CHECK(0, "%s", why); finish(); }
+#else
 BaseType_t xQueueSend(QueueHandle_t queue, const void *item, TickType_t wait)
 {
     (void)wait;
@@ -611,14 +723,6 @@ BaseType_t xQueueSend(QueueHandle_t queue, const void *item, TickType_t wait)
     return pdPASS;
 }
 
-static void cnn_check_done(void)
-{
-    if (cnn_done_at >= 0 && now_us >= cnn_done_at) {
-        cnn_done_at = -1;
-        cnn_irq_st |= 1U;
-        if ((cnn_irq_en & 1U) && cnn_isr) cnn_isr(NULL);
-    }
-}
 uint32_t ulTaskNotifyTake(BaseType_t Clear, TickType_t Wait)
 {
     double end = now_us + Wait * 1000.0;
@@ -629,6 +733,7 @@ uint32_t ulTaskNotifyTake(BaseType_t Clear, TickType_t Wait)
         advance(50.0);
     }
 }
+#endif /* !FINAL_APP */
 
 /* ------------------------------------------------------------------ script */
 typedef struct { double ms; void (*fn)(void); } Step;
@@ -650,6 +755,10 @@ static void finish(void)
     CHECK(cnn_bad_starts == 0, "%u CNN STARTs without a whole input", cnn_bad_starts);
     printf("\n[%s] %.1f s simulated, %u LCD writes, %u captures, %u CNN runs\n", scenario, now_us / 1e6,
            lcd_writes, m_captures, cnn_starts);
+#ifdef FINAL_APP
+    printf("[%s] interrupts: board I/O %u, ESP32 mailbox %u, CNN %u\n", scenario,
+           isr_calls[2], isr_calls[5], isr_calls[6]);
+#endif
     if (errors == 0) printf("*** APP TEST %s PASSED ***\n", scenario);
     else             printf("*** APP TEST %s FAILED: %d errors ***\n", scenario, errors);
     exit(errors != 0);
@@ -661,6 +770,9 @@ static void sim_poll(void)
     if (busy) return;
     busy = 1;
     cnn_check_done();
+#ifdef FINAL_APP
+    dispatch_irqs();
+#endif
     if (t_ready < 0 && esp_got("FPGA image app ready")) t_ready = now_us;
     while (t_ready >= 0 && script_i < script_n && now_us >= t_ready + script[script_i].ms * 1000.0) {
         printf("\n---- script t=+%.0f ms ----\n", script[script_i].ms);
@@ -1042,6 +1154,9 @@ int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IOFBF, 1 << 16);
     scenario = argc > 1 ? argv[1] : "camera";
+#ifdef FINAL_APP
+    sim_rtos_set_send_hook(sim_queue_send_hook);
+#endif
     cam_reset_regs();
     if (!strcmp(scenario, "camera"))        { script = scen_camera;   script_n = sizeof scen_camera / sizeof *scen_camera; }
     else if (!strcmp(scenario, "stream"))   { script = scen_stream;   script_n = sizeof scen_stream / sizeof *scen_stream; }

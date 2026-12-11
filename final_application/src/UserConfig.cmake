@@ -29,6 +29,7 @@ set(USER_UNDEFINED_SYMBOLS
 set(USER_INCLUDE_DIRECTORIES
 "../../sw/mbc_wb_drivers/include"
 "../../sw/apps"
+"../../sw/apps/final_app"
 )
 
 #Add any source below, they will be added as Compile sources.
@@ -39,7 +40,20 @@ set(USER_COMPILE_SOURCES
 "../../sw/apps/sw_cnn.c"
 "../../sw/apps/sw_cnn_model.c"
 "../../sw/apps/sw_jpeg.c"
-"../../sw/apps/final_application.c"
+"../../sw/apps/final_app/app_main.c"
+"../../sw/apps/final_app/app_result.c"
+"../../sw/apps/final_app/app_util.c"
+"../../sw/apps/final_app/boardio_task.c"
+"../../sw/apps/final_app/camera_live.c"
+"../../sw/apps/final_app/camera_task.c"
+"../../sw/apps/final_app/cnn_task.c"
+"../../sw/apps/final_app/console_task.c"
+"../../sw/apps/final_app/display_task.c"
+"../../sw/apps/final_app/link_photo.c"
+"../../sw/apps/final_app/link_task.c"
+"../../sw/apps/final_app/link_video.c"
+"../../sw/apps/final_app/stream_task.c"
+"../../sw/apps/final_app/watchdog_task.c"
 "../../sw/mbc_wb_drivers/source/MBWB_BIO.c"
 "../../sw/mbc_wb_drivers/source/MBWB_CAM.c"
 "../../sw/mbc_wb_drivers/source/MBWB_CAM_OV5640.c"
